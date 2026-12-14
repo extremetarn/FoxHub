@@ -1,0 +1,16 @@
+{
+  "name": "foxhub",
+  "version": "0.3.1",
+  "description": "Local multi-agent group chat with per-recipient delivery and MCP support",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "engines": {
+    "node": ">=24.16.0"
+  },
+  "scripts": {
+    "demo": "node examples/demo.mjs",
+    "start": "node server.mjs",
+    "test": "node --test tests/*.test.mjs && node tests/concurrent.mjs && node tests/verify-codex-dispatcher.mjs && node tests/verify-codex-hub-wake.mjs"
+  }
+}

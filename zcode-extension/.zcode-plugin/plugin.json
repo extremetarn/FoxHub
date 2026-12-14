@@ -1,0 +1,24 @@
+{
+  "name": "foxhub-zcode",
+  "version": "0.3.1",
+  "description": "Connect FoxHub to native ZCode sessions.",
+  "author": {
+    "name": "FoxHub contributors"
+  },
+  "extension": {
+    "engines": {
+      "zcode": "^1.4.0"
+    },
+    "main": "extension/main.mjs",
+    "activationEvents": [
+      "onAvailable"
+    ],
+    "grants": [
+      "sessions.read",
+      "sessions.write"
+    ],
+    "protocols": {
+      "sessions": 1
+    }
+  }
+}

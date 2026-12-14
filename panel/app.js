@@ -1,0 +1,628 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+'use strict';
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const paths={
+ plus:'M5 12h14M12 5v14',x:'M6 6l12 12M18 6L6 18',menu:'M3 6h18M3 12h18M3 18h18',
+ search:'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6',
+ card:'M5 4h14q3 0 3 3v10q0 3-3 3H5q-3 0-3-3V7q0-3 3-3ZM10 10a2 2 0 1 1-4 0 2 2 0 1 1 4 0M5 16q3-5 6 0M14 10h5m-5 4h3',
+ people:'M13 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M2 20c0-8 14-8 14 0M16 4a4 4 0 0 1 0 8m2 3q4 1 4 5',
+ image:'M6 3h12q3 0 3 3v12q0 3-3 3H6q-3 0-3-3V6q0-3 3-3ZM3 17l5-5 4 4 5-6 4 5M10 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0',
+ palette:'M12 3C0 3-1 21 12 21q4 0 2-4t4-4c7 0 3-10-6-10ZM7 10h.3M11 7h.3M16 8h.3M7 15h.3',
+ send:'M21 3L3 10l8 3 3 8 7-18ZM11 13L21 3',clip:'M20 11l-8 8a6 6 0 0 1-9-8l9-9a4 4 0 0 1 6 6l-9 9a2 2 0 0 1-3-3l8-8',
+ check:'M2 12l5 5 10-10m-5 9 2 2 8-9',right:'M9 5l7 7-7 7'
+};
+const icon=key=>`<svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[key]}"/></svg>`;
+for(const el of document.querySelectorAll('[data-icon]')){el.innerHTML=icon(el.dataset.icon);if(el.title)el.setAttribute('aria-label',el.title);}
+async function api(path,data) {
+ const res=await fetch(path,{...(data?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data)}:{}),signal:AbortSignal.timeout(12000)});
+ const out=await res.json();
+ if(!res.ok)throw Error(out.error||'操作失败');
+ return out;
+}
+let cards=[],groups=[],selectedGroupId,appearance,connector,extension,view,wizardMode,rebindSide;
+const drafts=new Map(),current=()=>groups.find(g=>g.group_id===selectedGroupId);
+const card=id=>cards.find(c=>c.id===id)||{id,name:id||'访客'};
+const nameOf=id=>esc(card(id).name);
+const imageURL=hash=>hash?'/panel-image/'+hash:'/panel-valley.svg';
+function avatar(id,src){
+ const c=card(id),url=src===undefined?(c.avatar?imageURL(c.avatar):null):src;
+ if(url)return `<img class="avatar" src="${esc(url)}" alt="">`;
+ const white=id==='codex',fox=white||id==='zcode',owner=id==='owner';
+ const hue=[...id].reduce((v,k)=>(v*31+k.charCodeAt(0))%360,0);
+ const bg=white?'#c9b9ff':fox?'#ffd5af':owner?'#ffd2d9':`hsl(${hue} 63% 84%)`;
+ const fur=white?'#fefbff':fox?'#f78643':owner?'#fff9ec':`hsl(${hue} 60% 96%)`;
+ const eye=white?'#6a49b9':'#573d47';
+ return `<span class="avatar"><svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" fill="${bg}"/>
+ ${fox?`<path fill="${fur}" d="M9 32Q4 19 9 6Q20 9 25 18Q32 15 39 18Q47 8 55 6Q60 19 55 32L61 42Q53 55 32 59Q11 55 3 42Z"/>
+ <path fill="#ec9da7" d="M12 13l9 9-8 6Zm40 0-9 9 8 6Z"/>
+ <path fill="#fff8ed" d="M4 41Q23 36 32 46Q41 36 60 41Q47 58 32 59Q17 58 4 41"/>`:
+ `<g fill="${fur}"><circle cx="15" cy="23" r="10"/><circle cx="49" cy="23" r="10"/><ellipse cx="32" cy="39" rx="25" ry="21"/></g><path d="M32 20Q17 18 21 9Q31 8 32 20Q34 7 45 8Q47 18 32 20" fill="${owner?'#78b79a':'#b598dc'}"/>`}
+ <g fill="${eye}"><ellipse cx="21" cy="36" rx="3.1" ry="4.4"/><ellipse cx="43" cy="36" rx="3.1" ry="4.4"/><path d="M28 43Q32 40 36 43Q32 50 28 43"/></g>
+ <path d="M27 48q3 3 5-2 2 5 5 2" fill="none" stroke="${eye}" stroke-width="1.5"/><g fill="#ffa2a2" opacity=".7"><ellipse cx="16" cy="43" rx="4" ry="2"/><ellipse cx="48" cy="43" rx="4" ry="2"/></g><g fill="white"><circle cx="20" cy="34" r="1.2"/><circle cx="42" cy="34" r="1.2"/></g></svg></span>`;
+}
+function hint(s){$('hint').textContent=s;}
+const draft=()=>drafts.get(selectedGroupId);
+function stamp(iso,date=false){
+ const d=new Date(iso);
+ return date?`${d.getMonth()+1}月${d.getDate()}日`:d.toTimeString().slice(0,5);
+}
+const today=iso=>new Date(iso).toDateString()===new Date().toDateString();
+function renderSidebar(){
+ const q=$('search').value.toLowerCase().trim();
+ $('total').textContent=groups.length;
+ $('cardCount').textContent=cards.length;
+ $('myself').innerHTML=avatar('owner')+`<b>${nameOf('owner')}</b>`;
+ $('groups').innerHTML=groups.filter(g=>g.name.toLowerCase().includes(q)).map(g=>`<button class="grp ${g===current()?'sel':''}" data-id="${esc(g.group_id)}">
+ <span class="emblem">${(g.members.length?g.members:['owner']).slice(0,2).map(id=>avatar(id)).join('')}</span>
+ <div class="grow"><div class="line"><b>${esc(g.name)}</b><small>${g.last_time?stamp(g.last_time,!today(g.last_time)):''}</small></div>
+ <div class="preview">${esc(g.preview||(g.members.length?'还没有消息':'点击添加成员'))}</div></div></button>`).join('')||'<p class="note">没有找到群聊</p>';
+}
+$('search').oninput=renderSidebar;
+$('groups').onclick=e=>{const el=e.target.closest('.grp');if(el)selectGroup(el.dataset.id);};
+$('menu').onclick=()=>document.body.classList.toggle('list');
+document.querySelector('main').addEventListener('click',e=>{if(document.body.classList.contains('list')){document.body.classList.remove('list');e.stopPropagation();}},true);
+function renderHead(){
+ const g=current();
+ $('composeBox').hidden=!g;
+ $('manage').disabled=!g;
+ $('gbName').textContent=g?.name??'群聊';
+ $('gbInfo').textContent=g?`${g.members.length+1} 位成员${g.zcode_binding==='creating'||g.codex_binding==='creating'?' · 有会话等待绑定':''}`:'FoxHub';
+ $('faces').innerHTML=g?g.members.slice(0,5).map(id=>avatar(id)).join(''):'';
+ if(g)renderComposer();
+}
+function typedNames(text,g){
+ const names=new Map();
+ for(const id of g.members)if(card(id).enabled)for(const n of [id,card(id).name])names.set(n,id);
+ const aliases=[...names.keys()].sort((a,b)=>b.length-a.length);
+ const found=new Set();
+ for(const segment of text.split(/[@＠]/u).slice(1)){
+   const alias=aliases.find(x=>segment.startsWith(x)&&(!segment.slice(x.length)||/^[\s，。！？、,.!?：:；;和与]/u.test(segment.slice(x.length))));
+   if(alias)found.add(names.get(alias));
+ }
+ return found;
+}
+function renderComposer(){
+ const d=draft(),g=current();
+ const available=g.members.filter(id=>card(id).enabled);
+ for(const id of d.to)if(!available.includes(id)){d.to.delete(id);d.changed=true;}
+ const selected=new Set([...d.to,...typedNames(d.text,g)]);
+ const lastPos=$('mentions').scrollTop;
+ $('mentions').innerHTML=available.map(id=>`<button class="mchip ${selected.has(id)?'on':''}" data-id="${esc(id)}" aria-pressed="${selected.has(id)}" title="${esc(id)}">${avatar(id)} @${nameOf(id)}</button>`).join('')+
+ (available.length>1?`<button class="mchip all" data-all="1">${available.every(id=>d.to.has(id))?'取消全选':'@ 全部'}</button>`:available.length?'':'<button class="soft" data-add="1">＋ 添加成员</button>');
+ $('mentions').scrollTop=lastPos;
+ $('uploads').hidden=!d.files.length;
+ $('uploads').innerHTML=d.files.map((item,i)=>`<button data-i="${i}">${esc(item.file.name)} ×</button>`).join('');
+ $('send').disabled=!!d.sending;
+ if(d.changed){
+   hint('成员已变更，请确认收件人');
+   const confirm=document.createElement('button');confirm.textContent='确认';confirm.className='soft';
+   confirm.onclick=()=>{d.changed=false;hint('');renderComposer();};
+   $('hint').append(confirm);
+ }
+}
+$('mentions').onclick=e=>{
+ const b=e.target.closest('button');if(!b)return;
+ if(b.dataset.add)return manage();
+ const d=draft(),id=b.dataset.id;
+ if(b.dataset.all){
+   const ids=current().members.filter(x=>card(x).enabled);
+   d.to=new Set(ids.every(x=>d.to.has(x))?[]:ids);
+ }else if(typedNames(d.text,current()).has(id)){hint('请从正文中移除该 @ 名称');return;}
+ else if(d.to.has(id))d.to.delete(id);else d.to.add(id);
+ d.changed=false;hint('');renderComposer();$('input').focus();
+};
+const states={pending:'等待扩展',ext_pending:'准备唤醒',ext_sending:'唤醒中',signal:'忙碌待收',sent:'已送达',queued:'已入队',dispatching:'唤醒中',running:'处理中',completed:'已完成',failed:'投递失败',interrupted:'已中断',rejected:'被拒绝',unknown:'待核实',deferred:'等待空闲',cancelled:'已取消',inbox:'等待拉取',waiting:'等待接收',notified:'已取走',acknowledged:'已读',needs_attention:'待处理'};
+function receipts(m){
+ const rows=m.deliveries||[],seen=new Set(m.acked_by||[]);
+ const extra=[...seen].filter(id=>!rows.some(d=>d.role===id)&&id!==m.sender).map(role=>({role}));
+ return [...rows,...extra].map(d=>{
+   const ack=seen.has(d.role),bad=['failed','unknown','interrupted','rejected','needs_attention'].includes(d.state);
+   const state=d.state==='pending'&&d.role==='zcode'&&!extension?'扩展离线，已排队':states[d.state]||d.state||'';
+   const details=[state,d.transport,d.error].filter(Boolean).join(' · ');
+   return `<span class="receipt ${bad?'bad':ack?'ok':''}" title="${esc(details)}">${ack?icon('check'):''}${nameOf(d.role)} ${ack?'已读'+(bad?' · '+state:''):esc(state)}</span>`;
+ }).join('');
+}
+function routeLabel(m){
+ const targets=[...new Set((m.deliveries||[]).map(d=>d.role))];
+ if(!targets.length && m.target_role)targets.push(m.target_role);
+ const g=current();
+ if(!targets.length && m.sender!=='owner' && g?.created_at && m.created_at>=g.created_at)targets.push('owner');
+ const label=targets.length?targets.map(id=>card(id).name).join('、'):'未记录收件人';
+ return `<span class="route"><b>${nameOf(m.sender)}</b><span class="arrow" aria-hidden="true">→</span><span class="to" aria-label="发给 ${esc(label)}">${esc(label)}</span></span>`;
+}
+function messageNode(m,animate){
+ const div=document.createElement('article');div.className='msg'+(m.sender==='owner'?' mine':'')+(animate?' arrive':'');
+ div.id='seq'+m.seq;
+ const files=m.file_ids.filter(f=>/^[a-f0-9-]{36}$/.test(f)).map(f=>`<a class="file" href="/v1/files/${f}/download" download>附件 · ${f.slice(0,8)}</a>`).join('');
+ div.innerHTML=`${avatar(m.sender)}<div class="stack"><div class="who">${routeLabel(m)}<time title="消息 #${m.seq}">${stamp(m.created_at)}</time></div><div class="bubble">${esc(m.body)}${files}</div><div class="readers">${receipts(m)}</div></div>`;
+ return div;
+}
+const feed=$('stream');
+function bottom(){atEnd=true;feed.scrollTop=feed.scrollHeight;$('jump').hidden=true;}
+$('jump').onclick=bottom;
+let atEnd=true;
+feed.onscroll=()=>{atEnd=feed.scrollHeight-feed.scrollTop-feed.clientHeight<85;$('jump').hidden=atEnd;};
+new ResizeObserver(()=>{if(atEnd&&view?.loaded)bottom();}).observe(feed);
+function blank(show,title='',note=''){
+ $('blank').hidden=!show;$('blank').querySelector('h2').textContent=title;$('blank').querySelector('p').textContent=note;
+ $('start').hidden=!!current();
+}
+function paint(rows,append=false,live=false){
+ const frag=document.createDocumentFragment();
+ let date=append?view.date:null;
+ for(const m of rows){
+   const day=new Date(m.created_at).toDateString();
+   if(date!==day){const label=document.createElement('div');label.className='day';label.textContent=today(m.created_at)?'今天':new Date(m.created_at).toLocaleDateString('zh-CN');frag.append(label);date=day;}
+   frag.append(messageNode(m,live));
+ }
+ view.date=date;
+ if(append)$('messages').append(frag);else $('messages').replaceChildren(frag);
+ blank(!view.items.length,'聊点什么吧',current()?.members.length?'选择下方的收件人，发出第一条消息':'点击右上角的成员按钮，邀请 Agent 加入');
+}
+function selectGroup(gid){
+ if(!groups.some(g=>g.group_id===gid))gid=null;
+ document.body.classList.remove('list');
+ if(view&&selectedGroupId===gid)return;
+ selectedGroupId=gid;view={gid,items:[],loaded:false,rev:-1};
+ $('messages').replaceChildren();$('older').hidden=true;$('jump').hidden=true;
+ hint('');blank(false);
+ if(gid){
+   saveDraft('last-group',gid);
+   if(!drafts.has(gid))drafts.set(gid,{text:'',to:new Set(),files:[]});
+   $('input').value=draft().text;
+   resize();
+ }else blank(true,'欢迎使用 FoxHub','新建群聊，选择想一起工作的伙伴');
+ renderSidebar();renderHead();if(gid)void sync();
+}
+async function sync(older=false){
+ const v=view,g=current();
+ if(!g||v.busy)return;
+ v.busy=true;
+ try {
+  const root='/v1/groups/'+g.group_id+'/messages?limit=60&';
+  if(older){
+    const r=await api(root+'before='+v.items[0].seq);
+    if(v!==view)return;
+    const pos=feed.scrollHeight;
+    v.items.unshift(...r.messages);$('older').hidden=!r.has_more;paint(v.items);
+    feed.scrollTop+=feed.scrollHeight-pos;
+    return;
+  }
+  if(!v.loaded||g.latest>v.items.at(-1)?.seq||(!v.items.length&&g.latest)||v.force){
+    v.force=false;
+    let more;
+    do{
+      const first=!v.loaded;
+      const r=await api(root+(first?'latest=1':'after='+(v.items.at(-1)?.seq||0)));
+      if(v!==view)return;
+      const pinned=feed.scrollHeight-feed.scrollTop-feed.clientHeight<110;
+      v.items.push(...r.messages);
+      if(first){$('older').hidden=!r.has_more;v.rev=g.receipts;}
+      paint(r.messages,!first,!first&&r.messages.length<12);
+      if(first||pinned||v.follow)bottom();else if(r.messages.length)$('jump').hidden=false;
+      v.loaded=true;v.follow=false;
+      more=!first&&r.has_more;
+    }while(more);
+  }
+  if($('hint').textContent.startsWith('加载失败'))hint('');
+  if(v.rev!==g.receipts&&v.items.length){
+    const data=await api('/panel-receipts/'+g.group_id+'?from='+v.items[0].seq);
+    if(v!==view)return;
+    const changes=new Map(data.items.map(r=>[r.seq,r]));
+    const pinned=feed.scrollHeight-feed.scrollTop-feed.clientHeight<100;
+    for(const m of v.items){
+      const patch=changes.get(m.seq);if(!patch)continue;
+      const old=receipts(m),original=routeLabel(m);Object.assign(m,patch); if(original!==routeLabel(m))$('seq'+m.seq).querySelector('.route').outerHTML=routeLabel(m);
+      const html=receipts(m);if(old!==html)$('seq'+m.seq).querySelector('.readers').innerHTML=html;
+    }
+    v.rev=g.receipts;if(pinned)bottom();
+  }
+ }catch(e){if(v===view)hint('加载失败，正在重试 · '+e.message);}
+ finally{v.busy=false;if(v===view&&v.force)void sync();}
+}
+$('older').onclick=()=>sync(true);
+let order=0,applied=0;
+async function refreshGroups(prefer){
+ const n=++order;
+ try{
+   const data=await api('/panel-home');
+   if(n<applied)return;
+   applied=n;
+   const src=$('sourceLink');
+   if(data.source_url && /^https?:\/\//i.test(data.source_url)){
+     src.href=data.source_url;src.hidden=false;
+   }else src.hidden=true;
+   const identityChanged=JSON.stringify(cards)!==JSON.stringify(data.cards);
+   const changed=identityChanged||extension!==data.extension||JSON.stringify(groups)!==JSON.stringify(data.groups);
+   ({cards,groups,connector,extension,appearance}=data);
+   document.documentElement.classList.toggle('still',!appearance.motion);
+   $('scene').style.backgroundImage=`url("${imageURL(appearance.wallpaper)}")`;
+   $('scene').style.setProperty('--dim',appearance.dim/100);
+   if(!view||(prefer&&selectedGroupId!==prefer)||(!current()&&groups.length)||selectedGroupId&&!current()){
+     selectGroup(prefer||groups.find(g=>g.group_id===loadDraft('last-group'))?.group_id||groups[0]?.group_id||null);
+   }else{
+     if(changed){renderSidebar();renderHead();if(identityChanged&&view.loaded){paint(view.items);if(atEnd)bottom();}}
+     void sync();
+   }
+   if($('hint').textContent.startsWith('连接中断'))hint('');
+ }catch(e){hint('连接中断，正在重试 · '+e.message);}
+}
+async function poll(){await refreshGroups();setTimeout(poll,document.hidden?5500:1450);}
+function resize(){const el=$('input');el.style.height='';el.style.height=Math.min(el.scrollHeight+2,innerHeight*.18)+'px';}
+$('input').oninput=()=>{const d=draft(),was=d.text;d.text=$('input').value;if(/[@＠]/.test(was+d.text))renderComposer();resize();};
+$('input').onkeydown=e=>{if(!e.isComposing&&e.key==='Enter'&&!e.shiftKey){e.preventDefault();if(!e.repeat)void send();}};
+$('attach').onclick=()=>$('fileInput').click();
+$('fileInput').onchange=e=>{draft().files.push(...Array.from(e.target.files,file=>({file,key:crypto.randomUUID()})));e.target.value='';renderComposer();};
+$('uploads').onclick=e=>{const b=e.target.closest('button');if(b){draft().files.splice(+b.dataset.i,1);renderComposer();}};
+$('send').onclick=send;
+async function send(){
+ const d=draft(),g=current();
+ if(!g||d.sending)return;
+ const text=d.text.trim(),files=d.files.slice(),to=new Set(d.to);
+ if(d.changed)return renderComposer();
+ for(const id of typedNames(text,g))to.add(id);
+ if(!text)return hint('请填写消息');
+ if(!to.size)return hint('请点选至少一位收件人');
+ const mentions=[...to].sort();
+ const fingerprint=JSON.stringify([text,mentions,files.map(f=>f.key)]);
+ if(fingerprint!==d.fingerprint){d.fingerprint=fingerprint;d.key=crypto.randomUUID();d.revision=g.revision;}
+ d.sending=true;renderComposer();hint('');
+ try{
+   for(const entry of files)if(!entry.id){
+     const r=await fetch('/panel-upload?name='+encodeURIComponent(entry.file.name),{method:'POST',body:entry.file});
+     const file=await r.json();if(!r.ok)throw Error(file.error);
+     entry.id=file.file.id;
+   }
+   await api('/v1/groups/'+g.group_id+'/send',{body:text,mentions,revision:d.revision,file_ids:files.map(f=>f.id),idempotency_key:d.key});
+   d.fingerprint=null;
+   if(d.text.trim()===text)d.text='';
+   d.files=d.files.filter(f=>!files.includes(f));
+   if(d===draft()){
+     $('input').value=d.text;resize();view.force=true;view.follow=true;void sync();
+   }
+   void refreshGroups();
+ }catch(e){if(e.message.includes('群成员已变更')){d.changed=true;d.fingerprint=null;}if(d===draft())hint('发送失败，已保留草稿 · '+e.message);}
+ finally{d.sending=false;if(d===draft())renderComposer();}
+}
+
+const accessNames={owner:'群主',zcode:'ZCode',codex:'Codex',http:'HTTP',mcp:'MCP'};
+function sheet(title,html){
+ $('sheetTitle').textContent=title;$('content').innerHTML=html;$('error').textContent='';
+ if(!$('sheet').open)$('sheet').showModal();$('sheet').scrollTop=0;
+}
+function action(id,fn){
+ const el=$(id);
+ el.onclick=async()=>{el.disabled=true;$('error').textContent='';try{await fn();}catch(e){$('error').textContent=e.message;}finally{el.disabled=false;}};
+}
+$('closeSheet').onclick=()=>$('sheet').close();
+function selfSetup(){
+ const slot=crypto.randomUUID();
+ const text=JSON.stringify({mcpServers:{['foxhub-'+slot]:{command:'node',args:[connector,'mcp'],
+   env:{FOXHUB_URL:location.origin,FOXHUB_SLOT:slot}}}},null,2);
+ sheet('Agent 自助接入',`
+   <p class="note">把这份配置交给一个本机助手的 MCP 宿主。每个助手使用独立配置，重启时沿用同一份。</p>
+   <pre id="setupConfig">${esc(text)}</pre>
+   <p class="note">助手首次连接后调用 <b>hub_register</b>，自己填写名字、头像、工作偏好和收信方式。密钥保存在助手本机。你可以在建卡后邀请它加入群聊。</p>
+   <div class="btns"><button id="setupDone">返回身份卡</button><button class="primary" id="copySetup">复制 MCP 配置</button></div>`);
+ $('setupDone').onclick=async()=>{await refreshGroups();listCards();};
+ action('copySetup',async()=>{await navigator.clipboard.writeText(text);$('copySetup').textContent='已复制';});
+}
+function listCards(){
+ sheet('身份卡',cards.map(c=>`<button class="member" data-edit="${esc(c.id)}">${avatar(c.id)}<div class="grow"><b>${esc(c.name)}</b><small>${accessNames[c.access]}${c.id==='owner'?'':!c.enabled?' · 已停用':!c.wake?' · 主动拉取':c.signal==='native'?' · 原生唤醒':' · 信号监听'}${c.self_managed?' · 自主管理':''}${c.online?' · 最近在线':''}</small></div>${icon('right')}</button>`).join('')+'<div class="btns"><button class="soft" id="setupCard">Agent 自助接入</button><button class="primary" id="addCard">＋ 新建身份卡</button></div>');
+ for(const el of document.querySelectorAll('[data-edit]'))el.onclick=()=>editCard(card(el.dataset.edit));
+ $('addCard').onclick=()=>editCard();$('setupCard').onclick=selfSetup;
+}
+$('miniCards').onclick=$('cards').onclick=listCards;$('myself').onclick=()=>editCard(card('owner'));
+const picker='<input type="file" id="pick" hidden accept="image/jpeg,image/png,image/webp"><button class="soft" id="choose">选择图片</button><button id="reset">恢复默认</button>';
+function pick(size,update){
+ $('choose').onclick=()=>$('pick').click();$('reset').onclick=()=>update(null);
+ $('pick').onchange=async e=>{
+   const f=e.target.files[0];if(!f)return;e.target.value='';
+   try{
+     if(f.size>25*1024*1024||!['image/jpeg','image/png','image/webp'].includes(f.type))throw Error('请选择 25 MB 以内的 PNG、JPG 或 WebP');
+     const img=await createImageBitmap(f);
+     const canvas=document.createElement('canvas'),square=size===384;
+     const w=square?Math.min(img.width,img.height):img.width,h=square?w:img.height,ratio=Math.min(1,size/Math.max(w,h));
+     canvas.width=Math.max(1,w*ratio);canvas.height=Math.max(1,h*ratio);
+     canvas.getContext('2d').drawImage(img,(img.width-w)/2,(img.height-h)/2,w,h,0,0,canvas.width,canvas.height);
+     img.close();update(canvas.toDataURL('image/webp',.88));$('error').textContent='';
+   }catch(e){$('error').textContent='读取图片失败 · '+e.message;}
+ };
+}
+function editCard(c){
+ const fresh=!c,id=c?.id||'agent-new',custom=id.startsWith('agent-'),owner=id==='owner';
+ let photo;
+ sheet(fresh?'新建身份卡':'编辑身份卡',`
+ <div class="line"><span id="photo">${avatar(id)}</span>${picker}</div>
+ <label>显示名称</label><input id="nickname" maxlength="32" placeholder="例如 助手" value="${esc(c?.name)}">
+ ${fresh?'<label>唯一标识 · 保存后固定</label><div class="line">agent-<input id="handle" maxlength="40" placeholder="helper"></div>':`<p class="note">${id} · ${accessNames[c.access]}</p>`}
+ ${custom?`<label>接入方式</label><select id="access"><option value="mcp">MCP · 本地标准输入输出</option><option value="http">HTTP · 本地接口</option></select>`:''}
+ ${owner?'':`<label>消息信号</label><select id="signal"><option value="pull">主动拉取 · 只进收件箱</option>
+ ${custom?'<option value="wait">长轮询 · 由监听器接收</option>':'<option value="native">原生通道 · 忙碌时等待</option>'}</select>
+ <label><input type="checkbox" id="wake"> 允许闲时唤醒</label>
+ <p class="note">${custom?'长轮询需要运行监听器。关闭唤醒后，新消息只进收件箱。':'影响新群消息，已入队的投递保留原策略。'}</p>
+ <label>工作偏好 · 允许 Agent 自行微调</label><textarea id="profile" rows="3" maxlength="2000" placeholder="职责、回复习惯、协作约定…">${esc(c?.profile)}</textarea>`}
+ ${custom?`<label><input id="selfManaged" type="checkbox" ${c?.self_managed?'checked':''}> 允许 Agent 自行调整接入方式、消息信号和唤醒</label>`:''}
+ ${custom&&!fresh?`<label><input id="enabled" type="checkbox" ${c.enabled?'checked':''}> 启用身份卡</label>
+ <label><input id="rotate" type="checkbox"> 重置密钥（旧密钥立即失效）</label>`:''}
+ <div class="btns">${custom&&!fresh?'<button id="how">接入说明</button>':''}<button id="back">返回</button><button id="saveCard" class="primary">保存</button></div>`);
+ if(custom)$('access').value=c?.access||'mcp';
+ if(!owner){
+   $('signal').value=c?.signal||'pull';$('wake').checked=!!c?.wake;
+   $('signal').onchange=()=>{$('wake').disabled=$('signal').value==='pull';$('wake').checked=!$('wake').disabled;};
+   $('wake').disabled=$('signal').value==='pull';
+ }
+ if($('how'))$('how').onclick=()=>instructions(c);
+ pick(384,src=>{photo=src;$('photo').innerHTML=avatar(id,src);});
+ $('back').onclick=listCards;
+ action('saveCard',async()=>{
+   const b={id:fresh?'agent-'+$('handle').value.trim():id,revision:c?.revision||0,name:$('nickname').value.trim(),avatar:photo,profile:$('profile')?.value,access:$('access')?.value,signal:$('signal')?.value,wake:$('wake')?.checked,self_managed:$('selfManaged')?.checked,enabled:$('enabled')?.checked,rotate:$('rotate')?.checked};
+   const r=await api('/panel-card',b);
+   await refreshGroups();
+   if(r.token)instructions(r.card,r.token);else listCards();
+ });
+}
+function instructions(c,token){
+ const env={FOXHUB_URL:location.origin,FOXHUB_TOKEN:token||'<使用已保存的密钥>'};
+ const text=c.access==='mcp'?JSON.stringify({mcpServers:{[c.id]:{command:'node',args:[connector,'mcp'],env}}},null,2):
+  `${location.origin}/v1/agent/\nAuthorization: Bearer ${env.FOXHUB_TOKEN}\nGET me · inbox · wait\nPOST send · ack · me`;
+ sheet('接入 '+c.name,`<p class="note">${token?'密钥只显示这一次，请妥善保存，勿发到群聊。':'密钥丢失时可在身份卡中重置。'}</p><pre id="secret">${esc(text)}</pre>
+ <p class="note">将身份卡加入群聊后，通过 ${c.access==='mcp'?'hub_status':'GET me'} 获取各群 scope_session。使用独立监听器时，可设置自助接入时的 FOXHUB_SLOT 或该卡的 FOXHUB_TOKEN，然后执行</p>
+ <code class="note">node "${esc(connector)}" run node 你的处理器.mjs</code><p class="note">处理器从标准输入读取 JSON，完成后输出 {"ack":true,"reply":"回复内容"}。详见 README.md。</p>
+ <div class="btns"><button id="done">完成</button><button id="copy" class="primary">复制${c.access==='mcp'?'配置':'信息'}</button></div>`);
+ $('done').onclick=listCards;
+ action('copy',async()=>{await navigator.clipboard.writeText(text);$('copy').textContent='已复制';});
+}
+function looks(){
+ let wallpaper;
+ sheet('聊天外观',`<div id="preview"><span class="bubble">今天想聊点什么？</span></div>
+ <div class="line section">${picker}</div>
+ <label>背景柔化 <span id="percent"></span></label><input type="range" id="dim" min="0" max="100" value="${appearance.dim}" style="width:100%">
+ <label><input type="checkbox" id="motion" ${appearance.motion?'checked':''}> 新消息气泡动画</label>
+ <p class="note">适用于本机所有群聊。支持 PNG、JPG 和 WebP。动效遵循系统的减少动态效果设置。</p>
+ <div class="btns"><button id="lookCancel">取消</button><button class="primary" id="lookSave">保存外观</button></div>`);
+ const preview=()=>{
+   const alpha=+$('dim').value/100,mask=`rgba(246,244,255,${alpha})`;
+   const url=wallpaper===undefined?imageURL(appearance.wallpaper):wallpaper||imageURL();
+   $('percent').textContent=$('dim').value+'%';
+   $('preview').style.backgroundImage=`linear-gradient(${mask},${mask}),url("${url}")`;
+ };
+ $('dim').oninput=preview;preview();pick(2560,src=>{wallpaper=src;preview();});
+ $('lookCancel').onclick=()=>$('sheet').close();
+ action('lookSave',async()=>{await api('/panel-appearance',{wallpaper,dim:+$('dim').value,motion:$('motion').checked});await refreshGroups();$('sheet').close();});
+}
+$('paint').onclick=$('appearance').onclick=looks;
+const external=()=>cards.filter(c=>c.id.startsWith('agent-')&&c.enabled);
+const choices=ids=>external().map(c=>`<label class="member">${avatar(c.id)}<div class="grow"><b>${esc(c.name)}</b><small>${esc(c.id)} · ${accessNames[c.access]}</small></div><input type="checkbox" value="${esc(c.id)}" ${ids.includes(c.id)?'checked':''}></label>`).join('');
+const checked=el=>Array.from(el.querySelectorAll('input:checked'),e=>e.value);
+function manage(){
+ const g=current();if(!g)return;
+ sheet('群成员与会话',`<div class="note">${esc(g.name)} · ${g.members.length+1} 位成员</div>
+ ${['zcode','codex'].map((id,i)=>{
+   const suffix=i?'Cx':'Zc',target=i?g.codex_thread:g.zcode_session;
+   return `<div class="member">${avatar(id)}<div class="grow"><b>${nameOf(id)}</b><small>${accessNames[card(id).access]} · ${esc(target?.slice(0,14)||'未加入')}</small></div>
+   <button class="soft" id="rebind${suffix}">${target?'换绑':'加入'}</button>${target||g[id+'_binding']==='creating'?`<button id="unbind${suffix}">移除</button>`:''}</div>`;
+ }).join('')}
+ <div class="section"><div class="line"><b class="grow">通过身份卡邀请</b><button id="toCards" class="soft">管理身份卡</button></div>
+ <div id="members">${choices(g.members)||'<p class="note">新建身份卡后，就可以在这里邀请成员。</p>'}</div></div>
+ <div class="section line"><div class="grow"><b>ZCode</b><div class="note" id="zcodeHint">${extension?'原生扩展在线':'检查状态中…'}</div></div><button id="zcodeLaunch" disabled>检查中</button></div>
+ <div class="btns"><button class="danger" id="archiveGrp">归档群聊</button><button class="primary" id="apply">保存成员</button></div>`);
+ $('toCards').onclick=listCards;
+ const done=async()=>{$('sheet').close();await refreshGroups();};
+ for(const [suffix,side] of [['Zc','zcode'],['Cx','codex']]){
+   $('rebind'+suffix).onclick=()=>{$('sheet').close();openWizard('rebind',side);};
+   if($('unbind'+suffix))action('unbind'+suffix,async()=>{
+     if(!confirm('移除该成员并取消尚未投递的任务？原生会话会保留。'))return;
+     await api('/v1/groups/'+g.group_id+'/unbind',{side,revision:g.revision});await done();
+   });
+ }
+ action('apply',async()=>{await api('/panel-members',{group_id:g.group_id,revision:g.revision,ids:checked($('members'))});await done();});
+ action('archiveGrp',async()=>{if(confirm('归档该群并停止投递？历史记录会保留。')){await api('/v1/groups/'+g.group_id+'/archive',{revision:g.revision});await done();}});
+ const btn=$('zcodeLaunch'),z=$('zcodeHint');
+ api('/v1/zcode/state').then(r=>{btn.disabled=r.running;btn.textContent=r.running?'运行中':'启动 ZCode';z.textContent=r.extension?'原生扩展在线':r.running?'扩展未连接':'未运行';}).catch(e=>z.textContent=e.message);
+ action('zcodeLaunch',async()=>{const r=await api('/v1/zcode/launch',{});z.textContent=r.launched?'已发出启动命令':r.reason;});
+}
+$('manage').onclick=$('faces').onclick=manage;
+
+function fillSelect(sel, items, noneText) {
+  sel.replaceChildren();
+  if (!items.length) { const o = document.createElement('option'); o.value = ''; o.textContent = noneText || '（无）'; sel.appendChild(o); sel.disabled = true; return; }
+  sel.disabled = false;
+  for (const it of items) { const o = document.createElement('option'); o.value = it.value; o.textContent = it.label; sel.appendChild(o); }
+}
+async function loadZcSessionsInto(sel, after) {
+  try {
+    const z = await (await fetch('/panel-zcode-sessions')).json();
+    fillSelect(sel, (z.sessions || []).map(s => ({ value: s.session_id, label: `${s.title} (${s.status})` })), '（没有可用的 ZCode 会话）');
+  } catch { fillSelect(sel, [], '（无法列出 ZCode 会话）'); }
+  if (after) after();
+}
+async function loadCxSessionsInto(sel, after) {
+  try {
+    const response = await fetch('/panel-codex-sessions');
+    const c = await response.json();
+    if (!response.ok || c.error) throw new Error(c.error || `HTTP ${response.status}`);
+    const sessions = c.sessions || [];
+    fillSelect(sel, sessions.map(t => ({ value: t.session_id ?? t.thread_id ?? t.id, label: (t.title ?? t.session_id ?? '').slice(0, 60) })), '（没有可用的 Codex 会话）');
+  } catch (error) { fillSelect(sel, [], '（无法列出 Codex 会话：' + error.message + '）'); }
+  if (after) after();
+}
+async function loadZcProjectsInto(sel, after) {
+  try {
+    const response = await fetch('/panel-zcode-projects');
+    const c = await response.json();
+    if (!response.ok || c.error) throw new Error(c.error || `HTTP ${response.status}`);
+    const projects = c.projects || [];
+    fillSelect(sel, projects.map(p => ({ value: JSON.stringify(p.project ?? p), label: (p.title ?? p.project?.projectId ?? '?') })), '（ZCode 无项目或扩展离线）');
+  } catch (error) { fillSelect(sel, [], '（无法列出 ZCode 项目：' + error.message + '）'); }
+  if (after) after();
+}
+async function loadCxProjectsInto(sel, after) {
+  try {
+    const response = await fetch('/panel-codex-projects');
+    const c = await response.json();
+    if (!response.ok || c.error) throw new Error(c.error || `HTTP ${response.status}`);
+    const projects = c.projects || [];
+    fillSelect(sel, projects.map(p => ({ value: p.project_id, label: (p.name ?? p.project_id) + (p.path ? ' · ' + p.path.slice(0, 46) : '') })), '（Codex 无项目）');
+  } catch (error) { fillSelect(sel, [], '（无法列出 Codex 项目：' + error.message + '）'); }
+  if (after) after();
+}
+function loadDraft(key) { try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch { return null; } }
+function saveDraft(key, draft) { try { localStorage.setItem(key, JSON.stringify(draft)); } catch {} }
+function newDraftId() { return 'draft-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8); }
+function wizardDraft(name) {
+  const KEY = 'foxhub-wizard-draft-' + name;
+  let d = loadDraft(KEY);
+  if (!d || !d.request_id) { d = { request_id: newDraftId(), zcMode: 'omit', cxMode: 'omit', zcSession: '', cxThread: '', zcProject: '', cxProject: '', createdZc: null, createdCx: null }; saveDraft(KEY, d); }
+  return d;
+}
+function saveWizardDraft(name, d) { saveDraft('foxhub-wizard-draft-' + name, d); }
+function clearWizardDraft(name) { try { localStorage.removeItem('foxhub-wizard-draft-' + name); } catch {} }
+function opDraftKey(prefix) {
+  const scope = wizardMode === 'rebind' ? `${selectedGroupId}:${rebindSide}:` : '';
+  const KEY = 'foxhub-op-draft';
+  let d = loadDraft(KEY) || {};
+  const k = scope + prefix;
+  const id = d[k] ?? newDraftId();
+  d[k] = id; saveDraft(KEY, d);
+  return id;
+}
+function clearOpDraftKey(prefix) {
+  const scope = wizardMode === 'rebind' ? `${selectedGroupId}:${rebindSide}:` : '';
+  const KEY = 'foxhub-op-draft';
+  const d = loadDraft(KEY) || {};
+  delete d[scope + prefix]; saveDraft(KEY, d);
+}
+
+async function createZcSession(projectJson, promptText) {
+  const key = opDraftKey('zc-create');
+  const r = await (await fetch('/panel-zcode-create', { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ project: JSON.parse(projectJson), prompt: promptText, idempotency_key: key }) })).json();
+  if (r.error) throw new Error('ZCode 新建失败：' + r.error);
+  if (r.state === 'timeout') {
+    for (let i = 0; i < 20; i++) {
+      await new Promise(ok => setTimeout(ok, 1500));
+      const o = await (await fetch('/v1/extension/op/' + r.op_id)).json();
+      const sid = o.result?.session?.sessionId ?? o.result?.sessionId ?? null;
+      if (o.state === 'done' && sid) return sid;
+      if (o.state === 'failed') throw new Error('ZCode 新建失败：' + (o.error ?? '?'));
+    }
+    throw new Error('ZCode 新建超时（op ' + r.op_id + '，稍后重试将复用同一操作不重复创建）');
+  }
+  const sid = r.created?.session?.sessionId ?? r.created?.sessionId ?? null;
+  if (!sid) throw new Error('ZCode 新建未返回会话 ID（状态 ' + (r.created?.state ?? '?') + '）');
+  return sid;
+}
+async function createCxSession(projectId) {
+  const key = opDraftKey('cx-create');
+  const r = await (await fetch('/panel-codex-create', { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ project_id: projectId, prompt: window.__rebindGroup ? `[FoxHub] 换绑新建会话（群 ${window.__rebindGroup.name} group_id=${window.__rebindGroup.group_id}）。本会话即将绑定该群：请只确认就绪，等待经 FoxHub 投递的本群消息，勿主动读取任何消息。` : '[FoxHub] 群向导新建会话（待建群）：请只确认就绪，等待绑定与本群消息投递，勿主动读取任何消息。', idempotency_key: key }) })).json();
+  if (r.error) throw new Error('Codex 新建失败：' + r.error);
+  let creation = r.created ?? {};
+  for (let i = 0; i < 20 && (!creation.session_id && (creation.state === 'creating' || creation.state === undefined)); i++) {
+    await new Promise(ok => setTimeout(ok, 1500));
+    const c = await (await fetch('/panel-codex-create/' + (creation.request_id ?? '?'))).json();
+    creation = c.creation ?? creation;
+  }
+  if (creation.state === 'failed') throw new Error('Codex 新建失败：' + (creation.error ?? '?'));
+  if (creation.state === 'unknown') throw new Error('Codex 新建结果未知（' + creation.request_id + '）——请勿重复新建，稍后用换绑绑定');
+  if (!creation.session_id) throw new Error('Codex 新建未就绪（状态 ' + (creation.state ?? '?') + '，稍后可用换绑绑定）');
+  return creation.session_id;
+
+}
+let wizardGroup;
+function openWizard(mode,side){
+ document.querySelector('main').inert=true;$('sidebar').inert=true;
+ wizardMode=mode;rebindSide=side;wizardGroup=current();
+ const create=mode==='create';
+ $('wizard').style.display='flex';$('wStatus').textContent='';
+ $('wTitle').textContent=create?'新建群聊':'绑定会话 · '+card(side).name;
+ $('wCreate').textContent=create?'创建群聊':'保存绑定';
+ $('wNameRow').hidden=$('wAgents').hidden=!create;
+ $('wName').value=loadDraft('foxhub-wizard-last-name')||'';
+ const d=create?loadDraft('foxhub-wizard-draft-'+$('wName').value):null;
+ $('wAgents').innerHTML=create&&external().length?`<h4 class="section">邀请身份卡</h4>${choices(d?.agents||[])}`:'';
+ for(const zc of [true,false]){
+   const key=zc?'Zc':'Cx',role=zc?'zcode':'codex',sel=$('w'+key+'Mode');
+   sel.parentElement.hidden=!(create||side===role);
+   if(sel.parentElement.hidden)continue;
+   $(zc?'zcTitle':'cxTitle').textContent=card(role).name===accessNames[card(role).access]?card(role).name:card(role).name+' · '+(zc?'ZCode':'Codex');
+   sel.options[0].disabled=!create;
+   sel.value=create?(d?.[zc?'zcMode':'cxMode']||'omit'):'existing';
+   sel.onchange=()=>{
+     $('w'+key+'Existing').hidden=sel.value!=='existing';$('w'+key+'New').hidden=sel.value!=='new';
+     if(sel.value==='omit')return;
+     const project=sel.value==='new';
+     const elem=$(project?'w'+key+'Project':zc?'wZcSession':'wCxThread');
+     const load=project?(zc?loadZcProjectsInto:loadCxProjectsInto):(zc?loadZcSessionsInto:loadCxSessionsInto);
+     const prev=d?.[project?(zc?'zcProject':'cxProject'):(zc?'zcSession':'cxThread')];
+     fillSelect(elem,[],'加载中…');
+     load(elem,()=>{if(prev)elem.value=prev;});
+   };
+   sel.onchange();
+ }
+ if(create)$('wName').focus();
+}
+$('newgrp').onclick=$('start').onclick=()=>{document.body.classList.remove('list');openWizard('create');};
+$('wCancel').onclick=()=>{$('wizard').style.display='none';document.querySelector('main').inert=false;$('sidebar').inert=false;};
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('wCancel').disabled)$('wCancel').click();});
+$('wCreate').onclick=async()=>{
+ const status=$('wStatus');
+ $('wCreate').disabled=$('wCancel').disabled=true;
+ try{
+  status.textContent='正在保存…';
+  const create=wizardMode==='create',zc=$('wZcMode').value,cx=$('wCxMode').value;
+  const zcSession=$('wZcSession').value,cxThread=$('wCxThread').value,zcProject=$('wZcProject').value,cxProject=$('wCxProject').value;
+  if((create||rebindSide==='zcode')&&((zc==='existing'&&!zcSession)||(zc==='new'&&!zcProject)))throw Error('请选择可用的 ZCode 会话或项目');
+  if((create||rebindSide==='codex')&&((cx==='existing'&&!cxThread)||(cx==='new'&&!cxProject)))throw Error('请选择可用的 Codex 会话或项目');
+  if(create){
+    const name=$('wName').value.trim();if(!name)throw Error('请填群名');
+    const agents=checked($('wAgents'));
+    const d={...wizardDraft(name),agents,zcMode:zc,cxMode:cx,zcSession,zcProject,cxThread,cxProject};
+    saveDraft('foxhub-wizard-last-name',name);saveWizardDraft(name,d);
+    const body={name,agents,request_id:d.request_id,omit:[]};
+    if(zc==='omit')body.omit.push('zcode');else if(zc==='existing')body.zcode_session=zcSession;else body.zcode_project=JSON.parse(zcProject);
+    if(cx==='omit')body.omit.push('codex');else if(cx==='existing')body.codex_thread=cxThread;else body.codex_project_id=cxProject;
+    const r=await (await fetch('/v1/groups',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})).json();
+    if(r.error)throw Error(r.error);
+    if(![r.group.zcode_binding,r.group.codex_binding].includes('creating')){clearWizardDraft(name);saveDraft('foxhub-wizard-last-name','');}
+    $('wizard').style.display='none';document.querySelector('main').inert=false;$('sidebar').inert=false;$('search').value='';await refreshGroups(r.group.group_id);
+  }else{
+    const g=wizardGroup;window.__rebindGroup=g;
+    const session=rebindSide==='zcode'?(zc==='existing'?zcSession:await createZcSession(zcProject,`[FoxHub] 群 ${g.name} group_id=${g.group_id}。请只确认就绪，等待本群投递，勿主动读取消息。`)):(cx==='existing'?cxThread:await createCxSession(cxProject));
+    await api('/v1/groups/'+g.group_id+'/rebind',{side:rebindSide,session,revision:g.revision});
+    clearOpDraftKey(rebindSide==='zcode'?'zc-create':'cx-create');
+    $('wizard').style.display='none';document.querySelector('main').inert=false;$('sidebar').inert=false;await refreshGroups();
+  }
+ }catch(e){status.textContent=e.message;await refreshGroups();if(wizardGroup&&current()?.group_id===wizardGroup.group_id)wizardGroup=current();}
+ finally{$('wCreate').disabled=$('wCancel').disabled=false;}
+};
+window.addEventListener('beforeunload',e=>{if([...drafts.values()].some(d=>d.text.trim()||d.files.length)){e.preventDefault();e.returnValue=true;}});
+function connectWindow(){
+ const host=window.chrome?.webview;
+ if(!host?.postMessage)return;
+ document.documentElement.classList.add('desktop');
+ $('windowBar').hidden=false;
+ for(const btn of $('windowBar').querySelectorAll('button')){
+   btn.onclick=()=>{
+     if(btn.dataset.window==='close'&&[...drafts.values()].some(d=>d.text.trim()||d.files.length)&&!confirm('还有未发送的草稿，确认关闭？'))return;
+     host.postMessage(btn.dataset.window);
+   };
+ }
+ host.addEventListener('message',e=>{
+   const max=e.data==='maximized';
+   document.documentElement.classList.toggle('maximized',max);
+   const btn=$('windowBar').querySelector('[data-window=max]');
+   btn.setAttribute('aria-label',btn.title=max?'还原':'最大化');
+   $('winShape').setAttribute('d',max?'M2 5h9v9H2zM5 5V2h9v9h-3':'M2.5 2.5h11v11h-11z');
+ });
+ for(const edge of ['n','s','e','w','ne','nw','se','sw']){
+   const hit=document.createElement('div');
+   hit.className='resize '+edge;hit.style.cursor=edge+'-resize';
+   hit.onpointerdown=e=>{if(e.button===0){e.preventDefault();host.postMessage(edge);}};
+   document.body.append(hit);
+ }
+}
+connectWindow();
+void poll();

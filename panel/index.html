@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/panel-mark.png"><title>FoxHub · 群聊</title><link rel="stylesheet" href="/panel-style.css"><script defer src="/panel-app.js"></script></head>
+<body>
+<aside id="sidebar">
+ <header><img src="/panel-mark.png" width="48" height="48" alt=""><strong>FoxHub</strong><button id="newgrp" class="icon primary" data-icon="plus" title="新建群"></button></header>
+ <div class="search"><i data-icon="search"></i><input id="search" type="search" placeholder="搜索群聊" aria-label="搜索群聊"></div>
+ <div class="caption">群聊 <small id="total"></small></div>
+ <div id="groups"></div>
+ <button id="cards" class="nav"><i data-icon="card"></i>身份卡 <small id="cardCount"></small></button>
+ <div class="legal"><a href="/license" target="_blank" rel="noopener">AGPL-3.0-only</a><a id="sourceLink" hidden target="_blank" rel="noopener noreferrer">源代码</a></div>
+ <footer><button id="myself"></button><button id="appearance" class="icon" data-icon="palette" title="聊天外观"></button></footer>
+</aside>
+<main>
+ <div id="scene"></div>
+ <header id="groupbar">
+  <button class="icon" data-icon="menu" id="menu" title="群聊列表"></button>
+  <div class="grow"><h1 id="gbName">群聊</h1><small id="gbInfo"></small></div>
+  <button id="faces" title="群成员"></button>
+  <button id="manage" class="icon" data-icon="people" title="群成员与会话"></button>
+  <button id="miniCards" class="icon" data-icon="card" title="身份卡"></button>
+  <button id="paint" class="icon" data-icon="image" title="聊天外观"></button>
+  <div id="windowBar" hidden>
+   <button title="最小化" data-window="min" aria-label="最小化"><svg viewBox="0 0 16 16"><path d="M2 8h12"/></svg></button>
+   <button title="最大化" data-window="max" aria-label="最大化"><svg viewBox="0 0 16 16"><path id="winShape" d="M2.5 2.5h11v11h-11z"/></svg></button>
+   <button title="关闭 FoxHub" data-window="close" aria-label="关闭 FoxHub"><svg viewBox="0 0 16 16"><path d="M3 3l10 10M3 13L13 3"/></svg></button>
+  </div>
+ </header>
+ <div id="stream" tabindex="0" aria-label="群消息">
+  <button id="older" hidden>加载更早的消息</button><div id="messages"></div>
+  <div id="blank" hidden><img src="/panel-mark.png" width="104" alt=""><h2></h2><p></p><button class="primary" id="start">新建群</button></div>
+ </div>
+ <div id="composeBox">
+  <button id="jump" hidden>↓ 回到最新</button>
+  <div id="composer">
+   <div id="mentions"></div>
+   <div id="uploads" hidden></div>
+   <textarea id="input" rows="2" aria-label="消息" placeholder="写点什么…"></textarea>
+   <div class="line"><button id="attach" class="icon" data-icon="clip" title="添加附件"></button><input id="fileInput" type="file" hidden multiple>
+    <span id="hint" class="grow" role="status"></span><small class="shortcut">Shift + Enter 换行</small><button id="send" class="primary">发送 <i data-icon="send"></i></button></div>
+  </div>
+ </div>
+</main>
+<dialog id="sheet"><div class="line"><h2 class="grow" id="sheetTitle"></h2><button class="icon" id="closeSheet" data-icon="x" title="关闭"></button></div>
+ <div id="content"></div><div class="status" id="error" role="alert"></div></dialog>
+<div id="wizard" role="dialog" aria-modal="true">
+ <div class="card"><h2 id="wTitle">新建群</h2>
+ <div id="wNameRow"><label for="wName">群名</label><input id="wName" maxlength="80" placeholder="给群聊取个名字"></div>
+ <div id="wAgents"></div>
+ <div class="side"><h4 id="zcTitle">ZCode</h4>
+ <select id="wZcMode" aria-label="ZCode 绑定方式"><option value="omit">暂不加入</option><option value="existing">选现有会话</option><option value="new">在项目中新建会话</option></select>
+ <div id="wZcExisting"><label>会话</label><select id="wZcSession"></select></div>
+ <div id="wZcNew" hidden><label>项目</label><select id="wZcProject"></select></div></div>
+ <div class="side"><h4 id="cxTitle">Codex</h4>
+ <select id="wCxMode" aria-label="Codex 绑定方式"><option value="omit">暂不加入</option><option value="existing">选现有会话</option><option value="new">在项目中新建会话</option></select>
+ <div id="wCxExisting"><label>会话</label><select id="wCxThread"></select></div>
+ <div id="wCxNew" hidden><label>项目</label><select id="wCxProject"></select></div></div>
+ <div class="status" id="wStatus"></div><div class="btns"><button id="wCancel">取消</button><button class="primary" id="wCreate">创建</button></div>
+ </div>
+</div>
+</body></html>

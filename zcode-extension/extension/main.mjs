@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { request as httpRequest } from 'node:http';
+
+const HUB_STATE = process.env.FOXHUB_STATE || resolve(homedir(), '.foxhub');
+const POLL_WAIT_S = 20;
+const RETRY_DELAY_MS = 4000;
+const OP_WAIT_MS = 30000;
+
+let stopped = false;
+let loopPromise = null;
+const BUILD_ID = 'foxhub-zcode-v1';
+
+function connection() {
+  const config = JSON.parse(readFileSync(resolve(HUB_STATE, 'connection.json'), 'utf8'));
+  if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(config.url)) throw Error('Invalid local FoxHub URL');
+  return config;
+}
+
+function hubCall(method, path, body) {
+  return new Promise((ok, bad) => {
+    let c;
+    try { c = connection(); } catch (error) { return bad(error); }
+    const payload = body === undefined ? null : JSON.stringify(body);
+    const req = httpRequest(`${c.url}${path}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${c.tokens.zcode}`,
+        'content-type': 'application/json',
+        ...(payload ? { 'content-length': Buffer.byteLength(payload) } : {}),
+      },
+      timeout: (POLL_WAIT_S + 15) * 1000,
+    }, res => {
+      const chunks = [];
+      res.on('data', d => chunks.push(d));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        let data = {};
+        try { data = JSON.parse(text); } catch { /* empty body */ }
+        if (res.statusCode >= 400) return bad(new Error(`Hub ${path} -> ${res.statusCode}: ${String(data.error || '').slice(0, 120)}`));
+        ok(data);
+      });
+    });
+    req.on('timeout', () => { req.destroy(new Error(`Hub ${path} timeout`)); });
+    req.on('error', bad);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+function entryFromList(list) {
+  return Array.isArray(list) ? list : (Array.isArray(list?.sessions) ? list.sessions : null);
+}
+async function listAllSessions(ctx, projectObj) {
+  const acc = []; let shape = 'unknown';
+  let cursor = undefined;
+  for (let page = 0; page < 5; page++) {
+    const params = { archived: 'exclude', limit: 200 };
+    if (projectObj) params.project = projectObj;
+    if (cursor !== undefined && cursor !== null) params.cursor = cursor;
+    const raw = await ctx.sessions.listSessions(params);
+    const arr = entryFromList(raw);
+    if (!arr) return { entries: acc, shape };
+    shape = Array.isArray(raw) ? 'array' : 'wrapped';
+    acc.push(...arr);
+    cursor = raw?.nextCursor ?? undefined;
+    if (cursor === undefined || cursor === null || !arr.length) break;
+  }
+  return { entries: acc, shape };
+}
+function findSessionRef(entries, sessionId) {
+  if (!entries) return { ref: null, shape: 'unknown' };
+  for (const entry of entries) {
+    const id = entry?.session?.sessionId ?? entry?.sessionId;
+    if (id === sessionId) {
+      return { ref: entry?.session ?? entry, shape: entry?.session ? 'wrapped' : 'flat', title: entry?.title ?? null, status: entry?.status ?? null };
+    }
+  }
+  return { ref: null, shape: 'paged' };
+}
+
+async function targetBusy(ctx, sessionId, ref) {
+  try {
+    const s = await ctx.sessions.readSession(ref ? { session: ref, view: 'summary' } : { sessionId, view: 'summary' });
+    const status = s?.projection?.status ?? s?.status ?? s?.summary?.status ?? null;
+    console.log(`[foxhub-bridge] busy-check ${sessionId.slice(0, 14)} -> ${status}`);
+    return { busy: status !== 'idle', status };
+  } catch (error) {
+    console.log(`[foxhub-bridge] busy-check failed (fail closed): ${String(error?.message || error).slice(0, 100)}`);
+    return { busy: true, status: 'read-failed' };
+  }
+}
+
+async function deliverSend(ctx, task) {
+  const { entries, shape } = await listAllSessions(ctx);
+  const { ref } = findSessionRef(entries, task.session_id);
+  if (!ref) {
+    await hubCall('POST', '/v1/extension/result', { request_id: task.request_id, stage: 'lookup', ok: false, error: 'session-not-listed', list_shape: shape });
+    return;
+  }
+  const t0 = Date.now();
+  const busyCheck = await targetBusy(ctx, task.session_id, ref);
+  console.log(`[foxhub-bridge] pre-send ${task.request_id} session=${task.session_id} summary.status=${busyCheck.status} busy=${busyCheck.busy} elapsed=${Date.now() - t0}ms`);
+  if (busyCheck.busy) {
+    await hubCall('POST', '/v1/extension/result', { request_id: task.request_id, stage: 'busy', ok: true, session_status_at_send: busyCheck.status });
+    return;
+  }
+  const pre = await hubCall('POST', '/v1/extension/preflight', { request_id: task.request_id, build: BUILD_ID });
+  if (!pre.ok) {
+    await hubCall('POST', '/v1/extension/result', { request_id: task.request_id, stage: 'lookup', ok: false, error: pre.reason || 'preflight-rejected' });
+    return;
+  }
+  const t1 = Date.now();
+  const sent = await ctx.sessions.sendToSession({ session: ref, prompt: task.prompt, requestId: task.request_id });
+  console.log(`[foxhub-bridge] sent ${task.request_id} admission=${sent?.admission} delivery=${sent?.delivery} executionId=${sent?.operation?.commandId ?? sent?.executionId ?? '-'} elapsed=${Date.now() - t1}ms`);
+  await hubCall('POST', '/v1/extension/result', {
+    request_id: task.request_id, stage: 'admission', ok: true,
+    admission: sent?.admission ?? null, delivery: sent?.delivery ?? null,
+    operation: sent?.operation ?? null, session_status_at_send: busyCheck.status,
+  });
+  if (sent?.operation) {
+    void (async () => {
+      try {
+        const waited = await ctx.sessions.waitSessions({ operations: [sent.operation], mode: 'all', timeoutMs: OP_WAIT_MS });
+        await hubCall('POST', '/v1/extension/result', { request_id: task.request_id, stage: 'operation', ok: true, wait: waited ?? null });
+      } catch (error) {
+        await hubCall('POST', '/v1/extension/result', { request_id: task.request_id, stage: 'operation', ok: false, error: String(error?.message || error).slice(0, 200) });
+      }
+    })();
+  }
+}
+
+async function deliverCreateSession(ctx, task) {
+  try {
+    const input = {
+      project: task.project,
+      prompt: task.prompt || '[FoxHub] session created by the group wizard',
+      requestId: task.op_id,
+    };
+    const created = await ctx.sessions.createSession(input);
+    await hubCall('POST', '/v1/extension/result', { op_id: task.op_id, ok: true, data: created ?? null });
+  } catch (error) {
+    await hubCall('POST', '/v1/extension/result', { op_id: task.op_id, ok: false, error: String(error?.message || error).slice(0, 200) });
+  }
+}
+
+async function deliverListProjects(ctx, task) {
+  try {
+    const raw = await ctx.sessions.listProjects({});
+    await hubCall('POST', '/v1/extension/result', { op_id: task.op_id, ok: true, data: raw ?? null });
+  } catch (error) {
+    await hubCall('POST', '/v1/extension/result', { op_id: task.op_id, ok: false, error: String(error?.message || error).slice(0, 200) });
+  }
+}
+
+async function deliverListSessions(ctx, task) {
+  try {
+    const projectObj = task.project && typeof task.project === 'object' ? task.project : undefined;
+    const { entries } = await listAllSessions(ctx, projectObj);
+    let filtered = entries;
+    if (!projectObj && task.project_id) {
+      filtered = entries.filter(e => {
+        const proj = e?.session?.project ?? e?.project ?? null;
+        const pid = proj?.projectId ?? proj?.project_id ?? null;
+        return pid === task.project_id;
+      });
+    }
+    await hubCall('POST', '/v1/extension/result', { op_id: task.op_id, ok: true, data: { sessions: filtered } });
+  } catch (error) {
+    await hubCall('POST', '/v1/extension/result', { op_id: task.op_id, ok: false, error: String(error?.message || error).slice(0, 200) });
+  }
+}
+
+async function deliver(ctx, task) {
+  if (task.type === 'create_session') return deliverCreateSession(ctx, task);
+  if (task.type === 'list_projects') return deliverListProjects(ctx, task);
+  if (task.type === 'list_sessions') return deliverListSessions(ctx, task);
+  return deliverSend(ctx, task);
+}
+
+async function loop(ctx) {
+  let errors = 0;
+  while (!stopped) {
+    try {
+      const { task } = await hubCall('GET', `/v1/extension/next?wait=${POLL_WAIT_S}&build=${encodeURIComponent(BUILD_ID)}`);
+      errors = 0;
+      if (task) await deliver(ctx, task);
+    } catch (error) {
+      errors++;
+      const msg = String(error?.message || error);
+      if (msg.includes('Stale extension build')) {
+        console.log('[foxhub-bridge] superseded by a newer consumer — standing down');
+        stopped = true;
+        break;
+      }
+      console.log(`[foxhub-bridge] poll error #${errors}: ${msg.slice(0, 200)}`);
+      if (!stopped) await new Promise(ok => setTimeout(ok, RETRY_DELAY_MS));
+    }
+  }
+}
+
+export async function activate(ctx) {
+  const diag = { pid: process.pid };
+  try {
+    const c = connection();
+    diag.hubUrl = c.url;
+    diag.tokenLen = c.tokens?.zcode?.length ?? 0;
+  } catch (error) { diag.connError = String(error?.message || error).slice(0, 140); }
+  const s = ctx?.sessions ?? {};
+  diag.caps = {
+    listProjects: typeof s.listProjects,
+    listSessions: typeof s.listSessions,
+    readSession: typeof s.readSession,
+    createSession: typeof s.createSession,
+    sendToSession: typeof s.sendToSession,
+    waitSessions: typeof s.waitSessions,
+  };
+  console.log(`[foxhub-bridge] activate diag: ${JSON.stringify(diag)}`);
+  console.log(`[foxhub-bridge] BUILD_ID=${BUILD_ID}`);
+  loopPromise = loop(ctx).catch(error => console.log(`[foxhub-bridge] loop crashed: ${String(error?.message || error).slice(0, 200)}`));
+}
+
+export function deactivate() {
+  stopped = true;
+  return loopPromise;
+}
