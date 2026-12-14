@@ -9,6 +9,13 @@ const activeStates = ['preparing', 'sending', 'accepted', 'running', 'needs_atte
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
 const writerConflict = error => /already has an active writer|already has a live local writer/i.test(error || '');
 
+function inspectReason(code,message='') {
+  const reason=code || /\b(ENOENT|EACCES|EPERM|EPIPE)\b/.exec(message)?.[1];
+  if (['ENOENT','EACCES','EPERM','ENOEXEC','EINVAL'].includes(reason))
+    return reason+'，无法启动 Codex，请检查安装或 FOXHUB_CODEX_EXE';
+  return String(message || reason || '无法获取轮次状态').replace(/[\r\n]+/g,' ').slice(0,180);
+}
+
 export class CodexHubWake {
   constructor({ rpc, desktop = null, state, lifecycle, otherDeliveryActive = () => false }) {
     this.rpc = rpc;
@@ -99,9 +106,22 @@ export class CodexHubWake {
     const snapshot = this.snapshot(id, after);
     const delivery = snapshot.delivery;
     if (!activeStates.includes(delivery.state)) return snapshot;
+    let phase='lifecycle';
+    const problem=reason=>{
+      const current=this.snapshot(id,after);
+      // Report the observation failure separately from the provider state.
+      // An ACK proves receipt, not that this turn finished. Never resend it.
+      if (activeStates.includes(current.delivery.state)) current.inspection_error='Codex inspect ('+phase+'): '+reason;
+      return current;
+    };
     try {
-      if ((await this.lifecycle(delivery.thread_id)).state !== 'idle') return snapshot;
+      const live=await this.lifecycle(delivery.thread_id);
+      if (live.state==='unknown') return problem(inspectReason(live.code,live.reason));
+      if (live.state!=='idle') return snapshot;
+      phase='app-server';
       await this.rpc.start();
+      phase='thread/turns/list';
+      let matched=false;
       let cursor;
       for (let page = 0; page < 5; page += 1) {
         const response = await this.rpc.call('thread/turns/list', {
@@ -120,6 +140,7 @@ export class CodexHubWake {
               && item.name === 'send_message_to_thread' && typeof item.output === 'string' && item.output.includes(marker)));
         });
         if (turn) {
+          matched=true;
           const state = turn.status === 'inProgress' ? 'running' : turn.status;
           const current = this.snapshot(id).delivery;
           if (['completed', 'failed', 'interrupted'].includes(current.state)) break;
@@ -140,7 +161,11 @@ export class CodexHubWake {
         cursor = response.nextCursor;
         if (!cursor) break;
       }
-    } catch { /* An unavailable provider does not justify replaying input. */ }
+      if (!matched && Date.now()-Date.parse(delivery.created_at)>60000)
+        return problem('未在最近的轮次中找到对应投递，继续核对');
+    } catch (error) {
+      return problem(inspectReason(error.code,error.message));
+    }
     return this.snapshot(id, after);
   }
 

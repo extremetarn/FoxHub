@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { createAttachments } from './attachments.mjs';
 import { createCards } from './cards.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -94,7 +95,17 @@ async function readJson(req, limit = 1 << 20) {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
   catch { fail(400, 'Invalid JSON'); }
 }
-const messageView = row => ({ seq: row.seq, id: row.id, sender: row.sender, body: row.body, file_ids: JSON.parse(row.file_ids), created_at: row.created_at, acked_by: row.acked_by ? row.acked_by.split(',') : [], target_role: row.target_role ?? null, target_id: row.target_id ?? null, group_id: row.group_id ?? null });
+const attachments=createAttachments(db,STATE,fail);
+// Scope the preview credential to this service and path. The existing local
+// owner panel remains the trust boundary, including for non-browser clients.
+const previewSecret=randomBytes(32).toString('hex');
+const previewCookie=port=>'foxhub_preview_'+port+'='+previewSecret;
+function messageView(row) {
+  const file_ids=JSON.parse(row.file_ids);
+  return { seq: row.seq, id: row.id, sender: row.sender, body: row.body,
+    file_ids, files:file_ids.map(attachments.metadata).filter(Boolean),
+    created_at: row.created_at, acked_by: row.acked_by ? row.acked_by.split(',') : [], target_role: row.target_role ?? null, target_id: row.target_id ?? null, group_id: row.group_id ?? null };
+}
 const groupView = row => ({ group_id: row.group_id, name: row.name, zcode_session: row.zcode_session, zcode_workspace: row.zcode_workspace, zcode_binding: row.zcode_binding, codex_thread: row.codex_thread, codex_workspace: row.codex_workspace, codex_binding: row.codex_binding, created_at: row.created_at, archived: !!row.archived, revision: row.revision ?? 1 });
 function requireGroup(groupId, allowArchived = false) {
   const row = db.prepare(allowArchived ? 'SELECT * FROM groups WHERE group_id=?' : 'SELECT * FROM groups WHERE group_id=? AND archived=0').get(groupId);
@@ -165,7 +176,7 @@ route('GET', /^\/panel-home$/,()=>({
   node_executable:process.execPath,
   source_url:process.env.FOXHUB_SOURCE_URL || null,
   groups:summary.all().map(g=>({...groupView(g),latest:g.latest,last_time:g.last_time,preview:g.preview,receipts:g.receipts,
-    members:cards.members(g).map(x=>x.id),agent_bindings:cards.projectBindings(g.group_id)}))
+    ...cards.panelMembers(g),agent_bindings:cards.projectBindings(g.group_id)}))
 }));
 route('GET', /^\/panel-receipts\/([a-f0-9-]{36})$/,(_r,m,q)=>{
   const rows=db.prepare(`SELECT seq,acked_by,role,state,transport,error FROM messages LEFT JOIN deliveries ON message_seq=seq
@@ -433,9 +444,10 @@ route('GET', /^\/panel-codex-create\/([A-Za-z0-9_-]+)$/, async (role, m) => {
   const catalog = await import('./codex-catalog.mjs');
   return { creation: await catalog.getCreation(m[1]) };
 });
-route('POST', /^\/v1\/groups\/([0-9a-f-]{36})\/archive$/, (role, m) => {
+route('POST', /^\/v1\/groups\/([0-9a-f-]{36})\/archive$/, (role, m, _q, body) => {
   const row = db.prepare('SELECT * FROM groups WHERE group_id=? AND archived=0').get(m[1]);
   if (!row) fail(404, 'Group not found');
+  if (body.revision!==undefined && body.revision!==row.revision) fail(409,'群成员已变更，请刷新后再归档');
   db.prepare('UPDATE groups SET archived=1 WHERE group_id=?').run(row.group_id);
   return { archived: true };
 });
@@ -1077,7 +1089,13 @@ const server = http.createServer(async (req, res) => {
     if(!['127.0.0.1:'+server.address().port,'localhost:'+server.address().port].includes(req.headers.host)) fail(403,'Invalid host');
     const url = new URL(req.url, 'http://127.0.0.1');
     if (url.pathname!==req.url.split('?')[0]) fail(400,'Invalid path');
-    if (req.method === 'GET' && (url.pathname === '/panel' || url.pathname === '/')) {
+    const panelPage=url.pathname==='/panel' || url.pathname==='/';
+    if (req.method==='GET' && (panelPage || url.pathname==='/panel-home') && !req.headers.authorization &&
+        ['127.0.0.1:'+server.address().port,'localhost:'+server.address().port].includes(req.headers.host) &&
+        ['none','same-origin',undefined].includes(req.headers['sec-fetch-site'])) {
+      res.setHeader('set-cookie',previewCookie(server.address().port)+'; Path=/panel-file-preview/; SameSite=Strict; HttpOnly');
+    }
+    if (req.method==='GET' && panelPage) {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store, max-age=0' });
       return createReadStream(resolve(ROOT, 'panel', 'index.html')).pipe(res);
     }
@@ -1102,6 +1120,14 @@ const server = http.createServer(async (req, res) => {
     }
     if(!owner && (path.startsWith('/panel-')||path.startsWith('/v1/admin/')||path.startsWith('/v1/extension/op/')||path.startsWith('/v1/zcode/')
       ||(req.method==='POST'&&/^\/v1\/groups(?:$|\/[^/]+\/(bind|archive|unbind|rebind)$)/.test(path)))) fail(403,'Owner only');
+    const preview=path.match(/^\/panel-file-preview\/([0-9a-f-]{36})$/);
+    if (preview && req.method==='GET') {
+      const site=req.headers['sec-fetch-site'];
+      const cookies=(req.headers.cookie || '').split(/;\s*/);
+      if (!owner || (!req.headers.authorization && !cookies.includes(previewCookie(server.address().port))) ||
+          (site && !['none','same-origin'].includes(site))) fail(403,'Owner panel only');
+      return await attachments.preview(preview[1],res);
+    }
     if(req.method==='GET' && /^\/panel-image\/[a-f0-9]{64}$/.test(path)){
       const img=cards.picture(path.slice(13));
       if(!img) fail(404,'Missing image');

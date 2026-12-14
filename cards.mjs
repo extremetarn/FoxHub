@@ -164,6 +164,7 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
       db.prepare('UPDATE identities SET self_managed=? WHERE id=?').run(+b.self_managed, id);
     }
     if (!native) projects.configure(id,prev,b);
+    if (token || !wake || b.enabled===false) listeners.delete(id);
     prune();
     return {card:get(id),token};
   }
@@ -191,8 +192,34 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
       self_managed:true, revision:0});
   }));
   const lastSeen=new Map();
+  // Scope null listens to every group on the card. A pinned listener must
+  // never turn on the indicator in another group sharing that identity.
+  const listeners=new Map();
+  function beginWait(id,scope) {
+    let scopes=listeners.get(id);
+    if (!scopes) listeners.set(id,scopes=new Map());
+    let entry=scopes.get(scope);
+    if (!entry) scopes.set(scope,entry={count:0});
+    clearTimeout(entry.timer);
+    entry.count++;
+    return ()=>{
+      if (--entry.count) return;
+      entry.timer=setTimeout(()=>{
+        if (scopes.get(scope)===entry) scopes.delete(scope);
+        if (!scopes.size && listeners.get(id)===scopes) listeners.delete(id);
+      },4000);
+      entry.timer.unref();
+    };
+  }
+  function panelMembers(group) {
+    const list=members(group);
+    return {members:list.map(x=>x.id),listening:list.filter(({id,target})=>{
+      const scopes=listeners.get(id);
+      return scopes && (scopes.has(null) || scopes.has(target));
+    }).map(x=>x.id)};
+  }
   const overview=()=>({
-    cards:db.prepare(`SELECT ${publicCols} FROM identities ORDER BY rowid`).all().map(c=>({...c,online:Date.now()-(lastSeen.get(c.id)||0)<45000})),
+    cards:db.prepare(`SELECT ${publicCols} FROM identities ORDER BY rowid`).all().map(c=>({...c,listening:!!listeners.get(c.id)?.size,online:Date.now()-(lastSeen.get(c.id)||0)<45000})),
     appearance:appearance(), connector:root
   });
   const projectView = row => row.project_id ? {project_id:row.project_id,name:row.project_name,
@@ -251,31 +278,39 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
   route('GET',/^\/v1\/agent\/(wait|inbox)$/,async(id,m,q,_b,_raw,req,res)=>{
     const wait=m[1]==='wait',scope=q.get('scope_session'),after=Number(q.get('after')||0);
     if(!Number.isSafeInteger(after)||after<0) fail(400,'无效游标');
-    const end=Date.now()+Math.min(25,Math.max(0,Number(q.get('timeout')??20)))*1000;
+    const timeout=Number(q.get('timeout')??20);
+    if (!Number.isFinite(timeout)) fail(400,'无效的等待时间');
+    const end=Date.now()+Math.min(25,Math.max(0,timeout))*1000;
     const token=req.headers.authorization.slice(7);
-    for(;;){
-      if(roleOf(token)!==id) fail(401,'凭据已失效');
-      if(scope!==null) scopeOf(id,scope);
-      const c=get(id);
-      if(wait&&(!c.wake||c.signal!=='wait')) fail(409,'闲时唤醒未开启，可主动查询 inbox');
-      lastSeen.set(id,Date.now());
-      const rows=inbox.all(id,scope,scope,after,+wait);
-      if(!wait||rows.length||Date.now()>=end||res.destroyed){
-        const messages=rows.slice(0,50).map(row=>({...messageView(row),scope_session:row.scope,project:projectView(row)}));
-        if(messages.length) transaction(()=>{
-          const mark=db.prepare("UPDATE deliveries SET state='notified',updated_at=? WHERE message_seq=? AND role=? AND state='waiting'");
-          for(const msg of messages) mark.run(time(),msg.seq,id);
-        });
-        return {messages,has_more:rows.length>50,next_cursor:messages.at(-1)?.seq??after,profile:c.profile};
+    let release;
+    try {
+      for(;;){
+        if(res.destroyed)return {};
+        if(roleOf(token)!==id) fail(401,'凭据已失效');
+        if(scope!==null) scopeOf(id,scope);
+        const c=get(id);
+        if(wait&&(!c.wake||c.signal!=='wait')) fail(409,'闲时唤醒未开启，可主动查询 inbox');
+        lastSeen.set(id,Date.now());
+        const rows=inbox.all(id,scope,scope,after,+wait);
+        if(!wait||rows.length||Date.now()>=end){
+          const messages=rows.slice(0,50).map(row=>({...messageView(row),scope_session:row.scope,project:projectView(row)}));
+          if(messages.length) transaction(()=>{
+            const mark=db.prepare("UPDATE deliveries SET state='notified',updated_at=? WHERE message_seq=? AND role=? AND state='waiting'");
+            for(const msg of messages) mark.run(time(),msg.seq,id);
+          });
+          return {messages,has_more:rows.length>50,next_cursor:messages.at(-1)?.seq??after,profile:c.profile};
+        }
+        // Only a valid request that actually suspends counts as listening.
+        if (!release) release=beginWait(id,scope);
+        await delay(Math.min(300,Math.max(1,end-Date.now())));
       }
-      await delay(300);
-    }
+    } finally { release?.(); }
   });
   function canReadFile(id,fid) {
     return !!db.prepare(`SELECT 1 FROM group_agents a JOIN groups g USING(group_id)
       JOIN deliveries d ON d.role=a.agent AND d.native_target=a.scope JOIN messages m ON m.seq=d.message_seq
       JOIN json_each(m.file_ids) f WHERE a.agent=? AND g.archived=0 AND f.value=? LIMIT 1`).get(id,fid);
   }
-  return {get,roleOf,members,checkIds,checkRetry,add,plan,overview,canReadFile,projectBindings:projects.bindings,
+  return {get,roleOf,members,panelMembers,checkIds,checkRetry,add,plan,overview,canReadFile,projectBindings:projects.bindings,
     picture: key=>db.prepare('SELECT * FROM hub_images WHERE hash=?').get(key)};
 }

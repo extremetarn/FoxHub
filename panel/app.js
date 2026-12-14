@@ -3,6 +3,9 @@
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths={
+ more:'M5 12h.01M12 12h.01M19 12h.01M6 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0M13 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0M20 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0',
+ archive:'M3 4h18v5H3zM5 9v11h14V9M10 13h4',
+ download:'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
  plus:'M5 12h14M12 5v14',x:'M6 6l12 12M18 6L6 18',menu:'M3 6h18M3 12h18M3 18h18',
  search:'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6',
  card:'M5 4h14q3 0 3 3v10q0 3-3 3H5q-3 0-3-3V7q0-3 3-3ZM10 10a2 2 0 1 1-4 0 2 2 0 1 1 4 0M5 16q3-5 6 0M14 10h5m-5 4h3',
@@ -63,13 +66,65 @@ $('search').oninput=renderSidebar;
 $('groups').onclick=e=>{const el=e.target.closest('.grp');if(el)selectGroup(el.dataset.id);};
 $('menu').onclick=()=>document.body.classList.toggle('list');
 document.querySelector('main').addEventListener('click',e=>{if(document.body.classList.contains('list')){document.body.classList.remove('list');e.stopPropagation();}},true);
+const waitMember=id=>card(id).signal==='wait'&&!!card(id).wake&&!!card(id).enabled;
+function statusAvatar(id){
+ if(!waitMember(id))return avatar(id);
+ const active=current()?.listening?.includes(id);
+ const label=nameOf(id)+(active?' · 监听中':' · 未监听');
+ return `<span class="watchFace" title="${label}">${avatar(id)}<span role="img" aria-label="${label}" class="watchDot${active?' active':''}"></span></span>`;
+}
+function renderPresence(g){
+ const eligible=g?.members.filter(waitMember)||[],live=new Set(g?.listening||[]);
+ const names=eligible.filter(id=>live.has(id)).map(id=>card(id).name);
+ const el=$('listenSummary');
+ el.hidden=!eligible.length;
+ el.classList.toggle('active',!!names.length);
+ el.textContent=names.length+'/'+eligible.length+' 监听中';
+ el.title=eligible.map(id=>card(id).name+(live.has(id)?' · 监听中':' · 未监听')).join('\n');
+}
+
+const more=$('groupMore'),actions=$('groupActions');
+function toggleActions(open){
+ actions.hidden=!open;
+ more.setAttribute('aria-expanded',String(open));
+ if(open)$('quickArchive').focus();
+}
+more.onclick=()=>toggleActions(actions.hidden);
+document.addEventListener('pointerdown',e=>{
+ if(!actions.hidden&&!e.target.closest('#moreWrap'))toggleActions(false);
+});
+$('moreWrap').addEventListener('focusout',e=>{
+ if(!actions.hidden&&!$('moreWrap').contains(e.relatedTarget))toggleActions(false);
+});
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&!actions.hidden){toggleActions(false);more.focus();}
+});
+async function archiveGroup(g){
+ if(!g||g.group_id!==current()?.group_id)throw Error('群聊已切换，请重新选择');
+ const unsent=drafts.get(g.group_id);
+ if(unsent?.sending)throw Error('消息正在发送，请稍后再归档');
+ const note=unsent?.text.trim()||unsent?.files.length?'未发送的草稿将会丢失。':'';
+ if(!confirm('归档「'+g.name+'」并停止后续投递？历史记录会保留。'+note))return;
+ await api('/v1/groups/'+g.group_id+'/archive',{revision:g.revision});
+ drafts.delete(g.group_id);
+ $('sheet').close();
+ await refreshGroups();
+}
+$('quickArchive').onclick=async()=>{
+ const g=current();
+ toggleActions(false);more.focus();
+ try{await archiveGroup(g);}catch(e){hint(e.message);}
+};
+
 function renderHead(){
  const g=current();
  $('composeBox').hidden=!g;
  $('manage').disabled=!g;
+ $('moreWrap').hidden=!g;
+ renderPresence(g);
  $('gbName').textContent=g?.name??'群聊';
  $('gbInfo').textContent=g?`${g.members.length+1} 位成员${g.zcode_binding==='creating'||g.codex_binding==='creating'?' · 有会话等待绑定':''}${Object.values(g.agent_bindings||{}).some(p=>p.error)?' · 项目绑定失败':Object.values(g.agent_bindings||{}).some(p=>p.state==='creating')?' · 等待项目会话':''}`:'FoxHub';
- $('faces').innerHTML=g?g.members.slice(0,5).map(id=>avatar(id)).join(''):'';
+ $('faces').innerHTML=g?g.members.slice(0,5).map(statusAvatar).join(''):'';
  if(g)renderComposer();
 }
 function typedNames(text,g){
@@ -89,7 +144,7 @@ function renderComposer(){
  for(const id of d.to)if(!available.includes(id)){d.to.delete(id);d.changed=true;}
  const selected=new Set([...d.to,...typedNames(d.text,g)]);
  const lastPos=$('mentions').scrollTop;
- $('mentions').innerHTML=available.map(id=>`<button class="mchip ${selected.has(id)?'on':''}" data-id="${esc(id)}" aria-pressed="${selected.has(id)}" title="${esc(id)}">${avatar(id)} @${nameOf(id)}</button>`).join('')+
+ $('mentions').innerHTML=available.map(id=>`<button class="mchip ${selected.has(id)?'on':''}" data-id="${esc(id)}" aria-pressed="${selected.has(id)}" title="${esc(id)}">${statusAvatar(id)} @${nameOf(id)}</button>`).join('')+
  (available.length>1?`<button class="mchip all" data-all="1">${available.every(id=>d.to.has(id))?'取消全选':'@ 全部'}</button>`:available.length?'':'<button class="soft" data-add="1">＋ 添加成员</button>');
  $('mentions').scrollTop=lastPos;
  $('uploads').hidden=!d.files.length;
@@ -113,13 +168,13 @@ $('mentions').onclick=e=>{
  else if(d.to.has(id))d.to.delete(id);else d.to.add(id);
  d.changed=false;hint('');renderComposer();$('input').focus();
 };
-const states={pending:'等待扩展',ext_pending:'准备唤醒',ext_sending:'唤醒中',signal:'忙碌待收',sent:'已送达',queued:'已入队',dispatching:'唤醒中',running:'处理中',completed:'已完成',failed:'投递失败',interrupted:'已中断',rejected:'被拒绝',unknown:'待核实',deferred:'等待空闲',cancelled:'已取消',inbox:'等待拉取',waiting:'等待接收',notified:'已取走',acknowledged:'已读',needs_attention:'待处理'};
+const states={pending:'等待扩展',ext_pending:'准备唤醒',ext_sending:'唤醒中',signal:'忙碌待收',sent:'已送达',queued:'已入队',dispatching:'唤醒中',running:'处理中',accepted:'已接收',completed:'已完成',failed:'投递失败',interrupted:'已中断',rejected:'被拒绝',unknown:'待核实',deferred:'等待空闲',cancelled:'已取消',inbox:'等待拉取',waiting:'等待接收',notified:'已取走',acknowledged:'已读',needs_attention:'待处理'};
 function receipts(m){
  const rows=m.deliveries||[],seen=new Set(m.acked_by||[]);
  const extra=[...seen].filter(id=>!rows.some(d=>d.role===id)&&id!==m.sender).map(role=>({role}));
  return [...rows,...extra].map(d=>{
-   const ack=seen.has(d.role),bad=['failed','unknown','interrupted','rejected','needs_attention'].includes(d.state);
-   const state=d.state==='pending'&&d.role==='zcode'&&!extension?'扩展离线，已排队':states[d.state]||d.state||'';
+   const ack=seen.has(d.role),inspection=d.error?.startsWith('Codex inspect '),bad=inspection||['failed','unknown','interrupted','rejected','needs_attention'].includes(d.state);
+   const state=inspection?'轮次核对异常':d.state==='pending'&&d.role==='zcode'&&!extension?'扩展离线，已排队':states[d.state]||d.state||'';
    const details=[state,d.transport,d.error].filter(Boolean).join(' · ');
    return `<span class="receipt ${bad?'bad':ack?'ok':''}" title="${esc(details)}">${ack?icon('check'):''}${nameOf(d.role)} ${ack?'已读'+(bad?' · '+state:''):esc(state)}</span>`;
  }).join('');
@@ -132,10 +187,42 @@ function routeLabel(m){
  const label=targets.length?targets.map(id=>card(id).name).join('、'):'未记录收件人';
  return `<span class="route"><b>${nameOf(m.sender)}</b><span class="arrow" aria-hidden="true">→</span><span class="to" aria-label="发给 ${esc(label)}">${esc(label)}</span></span>`;
 }
+function fileSize(n){
+ if(!Number.isFinite(n))return '';
+ return n<1024?n+' B':n<1048576?Math.ceil(n/1024)+' KB':(n/1048576).toFixed(1)+' MB';
+}
+function attachmentMarkup(m){
+ const meta=new Map((m.files||[]).map(f=>[f.id,f]));
+ return (m.file_ids||[]).filter(id=>/^[a-f0-9-]{36}$/.test(id)).map(id=>{
+   const f=meta.get(id),name=esc(f?.name||'附件 · '+id.slice(0,8));
+   const thumb=f?.is_image?`<button type="button" class="thumb" data-preview="${id}" aria-label="查看大图 · ${name}"><img loading="lazy" decoding="async" src="/panel-file-preview/${id}" alt="${name}"></button>`:'';
+   return `<span class="attachment">${thumb}<a class="file" href="/v1/files/${id}/download" download title="下载 · ${name}">${icon('download')}<span>${name}</span><small>${fileSize(f?.size)}</small></a></span>`;
+ }).join('');
+}
+const lightbox=$('lightbox');
+$('messages').addEventListener('error',e=>{
+ const btn=e.target.closest('.thumb');
+ if(btn)btn.hidden=true;
+},true);
+$('messages').addEventListener('click',e=>{
+ const btn=e.target.closest('[data-preview]');
+ if(!btn)return;
+ const img=btn.querySelector('img');
+ $('largePhoto').alt=$('photoName').textContent=img.alt;
+ $('largePhoto').src=img.src;
+ $('photoDownload').href=btn.nextElementSibling.href;
+ $('previewError').hidden=true;
+ lightbox.showModal();
+});
+$('largePhoto').onerror=()=>{$('previewError').hidden=false;};
+$('closePhoto').onclick=()=>lightbox.close();
+lightbox.onclick=e=>{if(e.target===lightbox)lightbox.close();};
+lightbox.onclose=()=>{$('largePhoto').removeAttribute('src');$('photoDownload').removeAttribute('href');};
+
 function messageNode(m,animate){
  const div=document.createElement('article');div.className='msg'+(m.sender==='owner'?' mine':'')+(animate?' arrive':'');
  div.id='seq'+m.seq;
- const files=m.file_ids.filter(f=>/^[a-f0-9-]{36}$/.test(f)).map(f=>`<a class="file" href="/v1/files/${f}/download" download>附件 · ${f.slice(0,8)}</a>`).join('');
+ const files=attachmentMarkup(m);
  div.innerHTML=`${avatar(m.sender)}<div class="stack"><div class="who">${routeLabel(m)}<time title="消息 #${m.seq}">${stamp(m.created_at)}</time></div><div class="bubble">${esc(m.body)}${files}</div><div class="readers">${receipts(m)}</div></div>`;
  return div;
 }
@@ -165,6 +252,8 @@ function selectGroup(gid){
  if(!groups.some(g=>g.group_id===gid))gid=null;
  document.body.classList.remove('list');
  if(view&&selectedGroupId===gid)return;
+ toggleActions(false);
+ if(lightbox.open)lightbox.close();
  selectedGroupId=gid;view={gid,items:[],loaded:false,rev:-1};
  $('messages').replaceChildren();$('older').hidden=true;$('jump').hidden=true;
  hint('');blank(false);
@@ -234,7 +323,9 @@ async function refreshGroups(prefer){
    if(data.source_url && /^https?:\/\//i.test(data.source_url)){
      src.href=data.source_url;src.hidden=false;
    }else src.hidden=true;
-   const identityChanged=JSON.stringify(cards)!==JSON.stringify(data.cards);
+   // Wait reconnects update the status lights without rebuilding chat history.
+   const identityChanged=cards.length!==data.cards.length||data.cards.some((c,i)=>
+     c.id!==cards[i].id||c.revision!==cards[i].revision||c.avatar!==cards[i].avatar||c.name!==cards[i].name);
    const changed=identityChanged||extension!==data.extension||JSON.stringify(groups)!==JSON.stringify(data.groups);
    ({cards,groups,connector,extension,appearance}=data);
    nodeExecutable = data.node_executable || 'node';
@@ -311,7 +402,7 @@ function selfSetup(){
  action('copySetup',async()=>{await navigator.clipboard.writeText(text);$('copySetup').textContent='已复制';});
 }
 function listCards(){
- sheet('身份卡',cards.map(c=>`<button class="member" data-edit="${esc(c.id)}">${avatar(c.id)}<div class="grow"><b>${esc(c.name)}</b><small>${accessNames[c.access]}${c.id==='owner'?'':!c.enabled?' · 已停用':!c.wake?' · 主动拉取':c.signal==='native'?' · 原生唤醒':' · 信号监听'}${c.project_source&&c.project_source!=='none'?' · '+projectSources[c.project_source]:''}${c.self_managed?' · 自主管理':''}${c.online?' · 最近在线':''}</small></div>${icon('right')}</button>`).join('')+'<div class="btns"><button class="soft" id="setupCard">Agent 自助接入</button><button class="primary" id="addCard">＋ 新建身份卡</button></div>');
+ sheet('身份卡',cards.map(c=>`<button class="member" data-edit="${esc(c.id)}">${avatar(c.id)}<div class="grow"><b>${esc(c.name)}</b><small>${accessNames[c.access]}${c.id==='owner'?'':!c.enabled?' · 已停用':!c.wake?' · 主动拉取':c.signal==='native'?' · 原生唤醒':' · 信号监听'}${c.project_source&&c.project_source!=='none'?' · '+projectSources[c.project_source]:''}${c.self_managed?' · 自主管理':''}${c.listening?' · 监听中':c.online?' · 最近在线':''}</small></div>${icon('right')}</button>`).join('')+'<div class="btns"><button class="soft" id="setupCard">Agent 自助接入</button><button class="primary" id="addCard">＋ 新建身份卡</button></div>');
  for(const el of document.querySelectorAll('[data-edit]'))el.onclick=()=>editCard(card(el.dataset.edit));
  $('addCard').onclick=()=>editCard();$('setupCard').onclick=selfSetup;
 }
@@ -555,7 +646,7 @@ function manage(){
    });
  }
  action('apply',async()=>{await api('/panel-members',{group_id:g.group_id,revision:g.revision,ids:checked($('members')),agent_projects:readProjects()});await done();});
- action('archiveGrp',async()=>{if(confirm('归档该群并停止投递？历史记录会保留。')){await api('/v1/groups/'+g.group_id+'/archive',{revision:g.revision});await done();}});
+ action('archiveGrp',()=>archiveGroup(g));
  const btn=$('zcodeLaunch'),z=$('zcodeHint');
  api('/v1/zcode/state').then(r=>{btn.disabled=r.running;btn.textContent=r.running?'运行中':'启动 ZCode';z.textContent=r.extension?'原生扩展在线':r.running?'扩展未连接':'未运行';}).catch(e=>z.textContent=e.message);
  action('zcodeLaunch',async()=>{const r=await api('/v1/zcode/launch',{});z.textContent=r.launched?'已发出启动命令':r.reason;});

@@ -182,7 +182,9 @@ export class CodexDispatcher {
         AND provider_delivery_id IS NOT NULL AND state NOT IN (${terminalSql})`).all(threadId);
       for (const batch of inflight) {
         const outcome = await adapter.hubDelivery(batch.provider_delivery_id);
-        this.apply(batch, outcome.delivery.state, outcome.delivery);
+        const issue=outcome.inspection_error;
+        this.apply(batch, outcome.delivery.state, outcome.delivery, issue);
+        if (issue && issue!==batch.error) this.log(issue+' (batch '+batch.batch_id+')');
       }
       const batch = this.freeze(threadId);
       if (!batch || batch.provider_delivery_id) return;

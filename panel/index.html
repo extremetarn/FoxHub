@@ -15,11 +15,15 @@
  <div id="scene"></div>
  <header id="groupbar">
   <button class="icon" data-icon="menu" id="menu" title="群聊列表"></button>
-  <div class="grow"><h1 id="gbName">群聊</h1><small id="gbInfo"></small></div>
+  <div class="grow"><h1 id="gbName">群聊</h1><div class="groupMeta"><small id="gbInfo"></small><small id="listenSummary" hidden></small></div></div>
   <button id="faces" title="群成员"></button>
   <button id="manage" class="icon" data-icon="people" title="群成员与会话"></button>
   <button id="miniCards" class="icon" data-icon="card" title="身份卡"></button>
   <button id="paint" class="icon" data-icon="image" title="聊天外观"></button>
+  <div id="moreWrap" hidden>
+   <button class="icon" id="groupMore" data-icon="more" aria-controls="groupActions" aria-expanded="false" title="更多群聊操作"></button>
+   <div id="groupActions" hidden><button id="quickArchive"><i data-icon="archive"></i>归档群聊</button></div>
+  </div>
   <div id="windowBar" hidden>
    <button title="最小化" data-window="min" aria-label="最小化"><svg viewBox="0 0 16 16"><path d="M2 8h12"/></svg></button>
    <button title="最大化" data-window="max" aria-label="最大化"><svg viewBox="0 0 16 16"><path id="winShape" d="M2.5 2.5h11v11h-11z"/></svg></button>
@@ -41,6 +45,13 @@
   </div>
  </div>
 </main>
+<dialog id="lightbox" aria-labelledby="photoName">
+ <img id="largePhoto" alt="">
+ <p id="previewError" hidden>预览失败，请下载原文件查看。</p>
+ <div class="photoTools"><span id="photoName"></span>
+ <a id="photoDownload" download title="下载原图" aria-label="下载原图" data-icon="download"></a>
+ <button class="icon" id="closePhoto" title="关闭预览" data-icon="x" autofocus></button></div>
+</dialog>
 <dialog id="sheet"><div class="line"><h2 class="grow" id="sheetTitle"></h2><button class="icon" id="closeSheet" data-icon="x" title="关闭"></button></div>
  <div id="content"></div><div class="status" id="error" role="alert"></div></dialog>
 <div id="wizard" role="dialog" aria-modal="true">

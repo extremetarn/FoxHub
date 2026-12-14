@@ -2,7 +2,7 @@
 import { resolve } from 'node:path';
 import { homedir } from 'node:os';
 
-export const VERSION = '0.4.0';
+export const VERSION = '0.4.1';
 export const ROOT = import.meta.dirname;
 export const STATE = resolve(process.env.FOXHUB_STATE || resolve(homedir(), '.foxhub'));
 export const PORT = Number(process.env.FOXHUB_PORT || '43132');

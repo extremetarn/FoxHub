@@ -11,7 +11,7 @@ import { CheckpointInput, enrolled } from './checkpoint-input.mjs';
 import { STATE } from './config.mjs';
 import { validateSend, validateList, validateRead, validateDeliveryCursor } from './adapter-validate.mjs';
 const FOXHUB_STATE = STATE;
-const rpc = new CodexRpc(process.env.FOXHUB_CODEX_EXE || (process.platform==='win32'?'codex.exe':'codex'));
+const rpc = new CodexRpc();
 const inputs = new CheckpointInput(FOXHUB_STATE);
 const ownedPeerDeliveries = new Set();
 const db = new DatabaseSync(resolve(FOXHUB_STATE, 'conversations.sqlite'));
@@ -85,7 +85,7 @@ export async function lifecycleOf(threadId) {
     const metadata = await rpc.call('thread/read', { threadId });
     return await readRolloutLifecycle(metadata.thread?.path, threadId);
   } catch (error) {
-    return { state: 'unknown', thread_id: threadId, reason: error.message.slice(0, 300) };
+    return { state: 'unknown', thread_id: threadId, reason: error.message.slice(0, 300), code: error.code };
   }
 }
 
