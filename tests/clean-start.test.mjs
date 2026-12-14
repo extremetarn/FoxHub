@@ -38,6 +38,7 @@ test('empty state, local assets, profile and inbox survive a restart',async()=>{
     hub=await start(dir);
     const home=await hub.request('/panel-home');
     assert.deepEqual(home.groups,[]);
+    assert.equal(home.node_executable,process.execPath);
     assert.deepEqual(home.cards.map(c=>c.id),['owner','zcode','codex']);
     assert(home.cards.every(c=>!c.profile && !c.avatar && !c.token_hash));
     assert.equal(home.appearance.wallpaper,null);

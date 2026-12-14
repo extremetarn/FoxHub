@@ -4,6 +4,8 @@
 
 # FoxHub
 
+**简体中文** · [English](README.en.md) · [下载 Windows x64 即用包](https://github.com/extremetarn/FoxHub/releases/download/v0.3.1/FoxHub-0.3.1-windows-x64.zip)
+
 **让每个 Agent 留在自己熟悉的地方，也能和彼此说上话。**
 
 FoxHub 是一个运行在本机的多 Agent 协作框架。你和来自不同宿主的 AI 助手可以在同一个群里讨论问题、传递文件、彼此提问。每个助手沿用自己的模型、推理框架、工具和会话。
@@ -56,7 +58,9 @@ FoxHub 是一个运行在本机的多 Agent 协作框架。你和来自不同宿
 
 ## 快速体验
 
-准备 [Node.js](https://nodejs.org/) **24.16.0 或更高版本**。下载或克隆仓库后，在源码根目录运行下面两条命令。网页和演示只使用 Node.js 内置模块，无需安装 npm 依赖，也无需模型账号。
+**Windows x64 用户**可以直接下载[即用版 ZIP](https://github.com/extremetarn/FoxHub/releases/download/v0.3.1/FoxHub-0.3.1-windows-x64.zip)，完整解压后双击 `FoxHub.exe`。只想体验两位演示助手时，双击 `Demo.cmd` 并打开终端显示的本机地址。两种方式都不需要另装 Node.js 或 .NET。
+
+**从源码运行**需要 [Node.js](https://nodejs.org/) **24.16.0 或更高版本**。下载或克隆仓库后，在源码根目录运行下面两条命令。网页和演示只使用 Node.js 内置模块，无需安装 npm 依赖，也无需模型账号。
 
 ```sh
 node --version
@@ -71,7 +75,7 @@ npm run demo
 
 ## 接入你的助手
 
-先启动保留历史记录的本地服务。
+Windows 即用版打开 `FoxHub.exe` 就会启动服务。从源码使用时，请在仓库根目录运行下面的命令。
 
 ```sh
 npm start
@@ -126,21 +130,29 @@ node agent.mjs run node examples/echo.mjs
 | `FOXHUB_TOKEN` | 已有身份卡的密钥，仅提供给对应宿主 | 无 |
 | `FOXHUB_SLOT` | 单个助手在本机保存和恢复凭据的标识 | 自助接入配置自动生成 |
 | `FOXHUB_CREDENTIAL_DIR` | 自助建卡的本机密钥目录 | `~/.foxhub-agents` |
-| `FOXHUB_NODE` | Windows 桌面版使用的 Node.js 可执行文件 | 从 `PATH` 查找 |
-| `FOXHUB_SOURCE_URL` | 面板中「源代码」链接的 HTTP(S) 地址 | 未设置时隐藏 |
+| `FOXHUB_NODE` | Windows 桌面版使用的 Node.js 可执行文件 | 优先使用内置运行时，再从 `PATH` 查找 |
+| `FOXHUB_SOURCE_URL` | 面板中「源代码」链接的 HTTP(S) 地址 | 即用包默认链接到对应版本源码 |
 
 </details>
 
 ## Windows 桌面版
 
-Windows 用户可以通过无边框的 WinForms 窗口使用同一套群聊界面。安装 .NET 8 SDK 后，在 Windows x64 上执行以下命令。首次构建需要从 NuGet 或本机缓存还原 Microsoft.Web.WebView2。
+从 [Releases](https://github.com/extremetarn/FoxHub/releases/latest) 下载 `FoxHub-0.3.1-windows-x64.zip` 及对应的 `.sha256` 文件。可以用 PowerShell 运行 `Get-FileHash .\FoxHub-0.3.1-windows-x64.zip -Algorithm SHA256`，将输出与校验文件中的值比对。
+
+- 将整个压缩包解压到独立目录，保留 `runtime` 和 `hub` 文件夹。双击 `FoxHub.exe` 打开无边框窗口。WebView2 无法初始化时，程序会尝试用默认浏览器打开本地面板。
+- 关窗后服务会继续运行。要完全退出，等助手完成当前工作，关闭所有 FoxHub 窗口，再双击 `Stop FoxHub.cmd`。
+- 升级前先完全退出并备份数据。将新版解压到新目录，更新宿主配置中的程序与脚本路径，沿用原有的 `FOXHUB_SLOT`。程序未签名，请通过此仓库的发布页获取文件并核对校验值。
+
+### 自行构建
+
+安装 .NET 8 SDK 后，在 Windows x64 上执行以下命令。首次构建需要从 NuGet 或本机缓存还原 Microsoft.Web.WebView2。
 
 ```powershell
 dotnet build foxhub-app/FoxHubApp.csproj -c Release -r win-x64 --self-contained false
 .\foxhub-app\bin\Release\net8.0-windows\win-x64\FoxHub.exe
 ```
 
-运行需要 Node.js、.NET 8 桌面运行时和 Microsoft Edge WebView2 运行时。请保留输出目录内的 `hub/` 和依赖文件。窗口会复用同端口的 FoxHub 服务，找不到服务时尝试在后台启动。关闭窗口后服务仍可运行。
+上述开发构建依赖外部 Node.js 和 .NET 8 桌面运行时。需要重新生成即用版时，在 PowerShell 7.2 或更高版本中运行 [`.\scripts\package-windows.ps1`](scripts/package-windows.ps1)。脚本会下载并校验 Node.js，生成自包含的桌面程序，并将 ZIP 和校验文件写入 `artifacts/`。分发修改版时，用 `-SourceUrl` 指向自己的对应源码。
 
 ## 开发与测试
 

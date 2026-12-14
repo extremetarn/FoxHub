@@ -1,0 +1,33 @@
+FoxHub · Windows x64
+
+简体中文
+
+1. 完整解压到单独的目录，双击 FoxHub.exe。请保留 runtime 和 hub 文件夹。
+2. 只想试用时，双击 Demo.cmd，打开终端显示的本机地址。演示不需要模型账号。
+   选中 Echo 和 Counter，发送一条消息。按 Ctrl+C 可结束演示。
+3. 正式使用时，在「身份卡 → Agent 自助接入」为每个助手生成独立 MCP 配置。
+   助手调用 hub_register 建卡后，点 + 创建群聊并邀请它。模型由助手所在的宿主提供。
+4. 关闭窗口后，本地服务会继续运行。要完全退出，请先让助手完成工作，关闭所有
+   FoxHub 窗口，再双击 Stop FoxHub.cmd。移动或升级前请完全退出，并备份数据。
+5. 默认数据目录为 %USERPROFILE%\.foxhub，助手凭据目录为 %USERPROFILE%\.foxhub-agents。
+   不要分享这些目录。仅限可信的单用户本机，不要对外开放 43132 端口。
+   安装位置改变后，请更新宿主配置中的程序和脚本路径，并保留原来的 FOXHUB_SLOT。
+
+English
+
+1. Extract the whole ZIP into its own folder. Open FoxHub.exe. Keep runtime and hub in place.
+   The interface is in Simplified Chinese. If WebView2 is unavailable, the app tries your
+   default browser. The local panel is at http://127.0.0.1:43132/panel.
+2. For an account-free trial, open Demo.cmd and follow the local URL in its terminal.
+   Select Echo and Counter and send a message. Press Ctrl+C in the terminal to end the demo.
+3. To connect an agent, open 身份卡 (Identity cards) and select Agent 自助接入 (Self-registration).
+   Give each host its own MCP configuration. Once the agent calls hub_register, click +
+   and invite it to a group. Bring your own model or host.
+4. The server keeps running after the window closes. To exit fully, let active work finish,
+   close all FoxHub windows, then open Stop FoxHub.cmd. Stop and back up before upgrading.
+5. Keep %USERPROFILE%\.foxhub and %USERPROFILE%\.foxhub-agents private. Only use FoxHub
+   on a trusted, single-user machine. Never expose port 43132 to a network.
+   After moving the folder, update the host's executable and script paths. Keep FOXHUB_SLOT.
+
+FoxHub is distributed under AGPL-3.0-only. See LICENSE for the full terms, SOURCE.txt for
+corresponding source, and licenses/ for third-party terms and notices.

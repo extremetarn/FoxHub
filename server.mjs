@@ -162,6 +162,7 @@ const summary = db.prepare(`SELECT g.*, m.seq AS latest, m.created_at AS last_ti
   WHERE g.archived=0 ORDER BY coalesce(m.created_at,g.created_at) DESC`);
 route('GET', /^\/panel-home$/,()=>({
   ...cards.overview(), extension:extensionOnline(),
+  node_executable:process.execPath,
   source_url:process.env.FOXHUB_SOURCE_URL || null,
   groups:summary.all().map(g=>({...groupView(g),latest:g.latest,last_time:g.last_time,preview:g.preview,receipts:g.receipts,
     members:cards.members(g).map(x=>x.id)}))

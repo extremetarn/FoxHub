@@ -88,9 +88,16 @@ static class Program {
     async Task Connect() {
       keepalive.Stop();
       try {
-        var online = Task.Run(() => { EnsureServerUp(); return Ping(); });
-        if (!connected) await web.EnsureCoreWebView2Async();
-        if (await online && !form.IsDisposed && !connected) {
+        var online = await Task.Run(() => { EnsureServerUp(); return Ping(); });
+        if (form.IsDisposed) return;
+        if (!online && !connected) {
+          MessageBox.Show(form, $"FoxHub 启动失败。请检查端口 {Port} 及日志。\nFoxHub could not start. Check port {Port} and the log.\n{ExeLog}", "FoxHub");
+          form.Close();
+          return;
+        }
+        if (!connected) {
+          await web.EnsureCoreWebView2Async();
+          if (form.IsDisposed) return;
           var core = web.CoreWebView2;
           core.Settings.IsNonClientRegionSupportEnabled = true;
           core.NavigationStarting += (_,e) => {
@@ -108,11 +115,26 @@ static class Program {
               core.PostWebMessageAsString(form.WindowState==FormWindowState.Maximized?"maximized":"normal");
           }
           form.Resize += (_,_)=>SyncFrame();
-          core.NavigationCompleted += (_,_)=>SyncFrame();
+          core.NavigationCompleted += (_,e)=>{
+            Log(e.IsSuccess ? "Panel ready" : "Panel navigation failed: " + e.WebErrorStatus);
+            SyncFrame();
+          };
           core.Navigate(PanelUrl);
           connected = true;
         }
-      } catch (Exception e) { Log("Connect: " + e.Message); }
+      } catch (Exception e) {
+        Log("Connect: " + e.Message);
+        if (!connected && !form.IsDisposed) {
+          try {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(PanelUrl) { UseShellExecute = true });
+            Log("Opened panel in default browser");
+          } catch (Exception browserError) {
+            Log("Browser: " + browserError.Message);
+            MessageBox.Show(form, "请在浏览器中打开以下地址。\nOpen this address in your browser.\n" + PanelUrl, "FoxHub");
+          }
+          form.Close();
+        }
+      }
       finally { if (!form.IsDisposed) keepalive.Start(); }
     }
     form.Shown += async (_s, _e) => await Connect();
@@ -128,7 +150,7 @@ static class Program {
     if (Ping()) { Log("server already up"); return; }
     try {
       var node = FindNode();
-      if (node == null) { Log("ERROR: node.exe not found"); MessageBox.Show("请先安装 Node.js 24.16 或更高版本，并将 node.exe 加入 PATH。", "FoxHub"); return; }
+      if (node == null) { Log("ERROR: node.exe missing. Extract the full package or install Node.js 24.16+."); return; }
       var psi = new System.Diagnostics.ProcessStartInfo {
         FileName = node, Arguments = "server.mjs",
         WorkingDirectory = HubDir,
@@ -138,17 +160,22 @@ static class Program {
       };
       psi.Environment["FOXHUB_PORT"]=Port.ToString();
       psi.Environment["FOXHUB_STATE"]=StateDir;
+      var source = Path.Combine(AppContext.BaseDirectory, "SOURCE.txt");
+      if (!psi.Environment.ContainsKey("FOXHUB_SOURCE_URL") && File.Exists(source))
+        psi.Environment["FOXHUB_SOURCE_URL"] = File.ReadAllText(source).Trim();
       var p = System.Diagnostics.Process.Start(psi);
       Log($"spawned server pid={p?.Id} node={node}");
       for (int i = 0; i < 60 && !Ping(); i++) Thread.Sleep(250);
       Log(Ping() ? "server became healthy" : "ERROR: server did not become healthy in 15s");
     } catch (Exception ex) {
       Log("ERROR EnsureServerUp: " + ex);
-      MessageBox.Show("启动 FoxHub 服务失败：" + ex.Message, "FoxHub");
+
     }
   }
 
-  static readonly System.Net.Http.HttpClient Http = new() { Timeout = TimeSpan.FromMilliseconds(1500) };
+  static readonly System.Net.Http.HttpClient Http = new(new System.Net.Http.HttpClientHandler {
+    UseProxy = false, AllowAutoRedirect = false
+  }) { Timeout = TimeSpan.FromMilliseconds(1500) };
   static bool Ping() {
     try { using var response = Http.GetAsync(HealthUrl).GetAwaiter().GetResult(); return response.IsSuccessStatusCode && response.Content.ReadAsStringAsync().GetAwaiter().GetResult().Contains("foxhub"); }
     catch { return false; }
@@ -156,7 +183,9 @@ static class Program {
 
   static string FindNode() {
     var executable = Environment.GetEnvironmentVariable("FOXHUB_NODE");
-    if (File.Exists(executable)) return executable;
+    if (File.Exists(executable)) return Path.GetFullPath(executable);
+    var bundled = Path.Combine(AppContext.BaseDirectory, "runtime", "node.exe");
+    if (File.Exists(bundled)) return bundled;
     var path = Environment.GetEnvironmentVariable("PATH") ?? "";
     foreach (var dir in path.Split(';')) {
       try {

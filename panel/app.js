@@ -21,6 +21,7 @@ async function api(path,data) {
  return out;
 }
 let cards=[],groups=[],selectedGroupId,appearance,connector,extension,view,wizardMode,rebindSide;
+let nodeExecutable = 'node';
 const drafts=new Map(),current=()=>groups.find(g=>g.group_id===selectedGroupId);
 const card=id=>cards.find(c=>c.id===id)||{id,name:id||'访客'};
 const nameOf=id=>esc(card(id).name);
@@ -236,6 +237,7 @@ async function refreshGroups(prefer){
    const identityChanged=JSON.stringify(cards)!==JSON.stringify(data.cards);
    const changed=identityChanged||extension!==data.extension||JSON.stringify(groups)!==JSON.stringify(data.groups);
    ({cards,groups,connector,extension,appearance}=data);
+   nodeExecutable = data.node_executable || 'node';
    document.documentElement.classList.toggle('still',!appearance.motion);
    $('scene').style.backgroundImage=`url("${imageURL(appearance.wallpaper)}")`;
    $('scene').style.setProperty('--dim',appearance.dim/100);
@@ -298,7 +300,7 @@ function action(id,fn){
 $('closeSheet').onclick=()=>$('sheet').close();
 function selfSetup(){
  const slot=crypto.randomUUID();
- const text=JSON.stringify({mcpServers:{['foxhub-'+slot]:{command:'node',args:[connector,'mcp'],
+ const text=JSON.stringify({mcpServers:{['foxhub-'+slot]:{command:nodeExecutable,args:[connector,'mcp'],
    env:{FOXHUB_URL:location.origin,FOXHUB_SLOT:slot}}}},null,2);
  sheet('Agent 自助接入',`
    <p class="note">把这份配置交给一个本机助手的 MCP 宿主。每个助手使用独立配置，重启时沿用同一份。</p>
@@ -365,11 +367,11 @@ function editCard(c){
 }
 function instructions(c,token){
  const env={FOXHUB_URL:location.origin,FOXHUB_TOKEN:token||'<使用已保存的密钥>'};
- const text=c.access==='mcp'?JSON.stringify({mcpServers:{[c.id]:{command:'node',args:[connector,'mcp'],env}}},null,2):
+ const text=c.access==='mcp'?JSON.stringify({mcpServers:{[c.id]:{command:nodeExecutable,args:[connector,'mcp'],env}}},null,2):
   `${location.origin}/v1/agent/\nAuthorization: Bearer ${env.FOXHUB_TOKEN}\nGET me · inbox · wait\nPOST send · ack · me`;
  sheet('接入 '+c.name,`<p class="note">${token?'密钥只显示这一次，请妥善保存，勿发到群聊。':'密钥丢失时可在身份卡中重置。'}</p><pre id="secret">${esc(text)}</pre>
  <p class="note">将身份卡加入群聊后，通过 ${c.access==='mcp'?'hub_status':'GET me'} 获取各群 scope_session。使用独立监听器时，可设置自助接入时的 FOXHUB_SLOT 或该卡的 FOXHUB_TOKEN，然后执行</p>
- <code class="note">node "${esc(connector)}" run node 你的处理器.mjs</code><p class="note">处理器从标准输入读取 JSON，完成后输出 {"ack":true,"reply":"回复内容"}。详见 README.md。</p>
+ <code class="note">"${esc(nodeExecutable)}" "${esc(connector)}" run "${esc(nodeExecutable)}" 你的处理器.mjs</code><p class="note">处理器从标准输入读取 JSON，完成后输出 {"ack":true,"reply":"回复内容"}。详见 README.md。</p>
  <div class="btns"><button id="done">完成</button><button id="copy" class="primary">复制${c.access==='mcp'?'配置':'信息'}</button></div>`);
  $('done').onclick=listCards;
  action('copy',async()=>{await navigator.clipboard.writeText(text);$('copy').textContent='已复制';});

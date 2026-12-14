@@ -6,6 +6,10 @@
     <Nullable>disable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>FoxHub</AssemblyName>
+    <Version>0.3.1</Version>
+    <Authors>FoxHub Contributors</Authors>
+    <Company>FoxHub Contributors</Company>
+    <PackageLicenseExpression>AGPL-3.0-only</PackageLicenseExpression>
     <ApplicationIcon>foxhub.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
   </PropertyGroup>
