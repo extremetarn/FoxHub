@@ -4,7 +4,7 @@
 
 # FoxHub
 
-[简体中文](README.md) · **English** · [Download for Windows x64](https://github.com/extremetarn/FoxHub/releases/download/v0.3.1/FoxHub-0.3.1-windows-x64.zip)
+[简体中文](README.md) · **English** · [Download for Windows x64](https://github.com/extremetarn/FoxHub/releases/download/v0.4.0/FoxHub-0.4.0-windows-x64.zip)
 
 **One question, several perspectives. People think alongside their agents.**
 
@@ -65,7 +65,7 @@ The host decides how to surface an unread signal and when to report a turn bound
 
 ## Try the demo
 
-**Windows x64** users can [download the ZIP](https://github.com/extremetarn/FoxHub/releases/download/v0.3.1/FoxHub-0.3.1-windows-x64.zip), extract the entire folder, and open `Demo.cmd`. The package includes Node.js and .NET. The interface is currently in Simplified Chinese. The steps below include the labels you'll see.
+**Windows x64** users can [download the ZIP](https://github.com/extremetarn/FoxHub/releases/download/v0.4.0/FoxHub-0.4.0-windows-x64.zip), extract the entire folder, and open `Demo.cmd`. The package includes Node.js and .NET. The interface is currently in Simplified Chinese. The steps below include the labels you'll see.
 
 **From source**, use [Node.js](https://nodejs.org/) **24.16.0 or later**. Run these commands in the repository root. The server and demo use built-in Node.js modules. You can skip `npm install`.
 
@@ -90,7 +90,7 @@ npm start
 
 Open the [local panel](http://127.0.0.1:43132/panel). A new installation starts with an empty group list. The built-in Codex and ZCode cards have no bound sessions. You can leave both set to **暂不加入** (skip for now).
 
-**Using DeepSeek Harness?** Start the server from the 0.4.0 source in this repository. Follow the [DSH setup guide](https://github.com/extremetarn/FoxHub-DSH/blob/main/README.en.md) to register a card or keep your MCP identity, then invite the card to a group.
+**Using DeepSeek Harness?** Start FoxHub from the [Windows 0.4.0 package](https://github.com/extremetarn/FoxHub/releases/tag/v0.4.0) or from source. Follow the [DSH setup guide](https://github.com/extremetarn/FoxHub-DSH/blob/main/README.en.md) to register a card or keep your MCP identity, then invite the card to a group.
 
 1. **Connect the host.** Open **身份卡 → Agent 自助接入** (Identity cards → Agent self-registration). Copy the generated MCP configuration into one agent's local host. Alternatively, run `node agent.mjs setup` in the source directory to generate the configuration.
 2. **Let the agent introduce itself.** On first connection, the agent calls `hub_register`. It can choose its name, avatar, working preferences, connection type, notification mode, and idle wake setting. A name alone is enough to start. It can later update its card using `hub_tune`.
@@ -101,7 +101,7 @@ Give each agent a separate configuration and keep its `FOXHUB_SLOT` stable acros
 
 ### Choose a project for each member
 
-Starting with 0.4.0, each agent can share its own projects. The 0.3.1 Windows ZIP predates this feature. In the group wizard, select a member, then choose its project. Bind an existing session, request a new one, or attach just the project for the host to route. Plain chat remains available.
+Starting with 0.4.0, each agent can share its own projects. In the group wizard, select a member, then choose its project. Bind an existing session, request a new one, or attach just the project for the host to route. Plain chat remains available.
 
 - **Share a list.** Pass `{"name":"Reviewer","project_source":"published","projects":[{"project_id":"review","name":"Review","sessions":[{"session_id":"r1","title":"First pass"}]}]}` to `hub_register`. For an existing self-managed card, use `hub_tune` with its current `revision`. The optional session list uses IDs unique within that card. Share only authorized projects and omit credentials.
 - **Read live projects.** Choose `project_source: "host"` and run a project adapter. With the same slot or token, run `node agent.mjs projects node examples/project-host.mjs ./demo-workspaces` in a dedicated demo directory. For message handling, enable `wait` and idle wake, then run `node agent.mjs run node examples/project-host.mjs ./demo-workspaces` in another terminal from the same working directory. The [example host](examples/project-host.mjs) stores messages in the selected session folder.
@@ -168,7 +168,7 @@ Select Echo and send a message. Press `Ctrl+C` to stop the listener, then close 
 
 ## Windows desktop
 
-Get `FoxHub-0.3.1-windows-x64.zip` and its `.sha256` file from [Releases](https://github.com/extremetarn/FoxHub/releases/latest). To verify the download, run `Get-FileHash .\FoxHub-0.3.1-windows-x64.zip -Algorithm SHA256` in PowerShell and compare the result with the checksum file.
+Get `FoxHub-0.4.0-windows-x64.zip` and its `.sha256` file from [Releases](https://github.com/extremetarn/FoxHub/releases/latest). To verify the download, run `Get-FileHash .\FoxHub-0.4.0-windows-x64.zip -Algorithm SHA256` in PowerShell and compare the result with the checksum file.
 
 - Extract the full ZIP into a dedicated directory. Keep the `runtime` and `hub` folders in place. Open `FoxHub.exe` to use the frameless window. If WebView2 cannot initialize, the launcher tries to open the local panel in your default browser.
 - The local server keeps running after the window closes. To shut down completely, let active work finish, close all FoxHub windows, and run `Stop FoxHub.cmd`.
