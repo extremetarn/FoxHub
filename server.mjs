@@ -165,7 +165,7 @@ route('GET', /^\/panel-home$/,()=>({
   node_executable:process.execPath,
   source_url:process.env.FOXHUB_SOURCE_URL || null,
   groups:summary.all().map(g=>({...groupView(g),latest:g.latest,last_time:g.last_time,preview:g.preview,receipts:g.receipts,
-    members:cards.members(g).map(x=>x.id)}))
+    members:cards.members(g).map(x=>x.id),agent_bindings:cards.projectBindings(g.group_id)}))
 }));
 route('GET', /^\/panel-receipts\/([a-f0-9-]{36})$/,(_r,m,q)=>{
   const rows=db.prepare(`SELECT seq,acked_by,role,state,transport,error FROM messages LEFT JOIN deliveries ON message_seq=seq
@@ -232,7 +232,7 @@ route('POST', /^\/v1\/groups$/, async (role, m, q, body) => {
   } finally { activeGroupCreates.delete(createToken); }
 });
 async function createGroupRoute(role, m, q, body) {
-  if (Object.keys(body).some(k => !['name', 'zcode_session', 'codex_thread', 'zcode_workspace', 'codex_workspace', 'zcode_project', 'codex_project_id', 'title', 'prompt', 'request_id','agents','omit'].includes(k))) fail(400, 'Unknown field');
+  if (Object.keys(body).some(k => !['name', 'zcode_session', 'codex_thread', 'zcode_workspace', 'codex_workspace', 'zcode_project', 'codex_project_id', 'title', 'prompt', 'request_id','agents','omit','agent_projects'].includes(k))) fail(400, 'Unknown field');
   const ids = cards.checkIds(body.agents??[]);
   const omit=body.omit??[];
   if(!Array.isArray(omit)||omit.some(x=>!['codex','zcode'].includes(x))
@@ -245,6 +245,7 @@ async function createGroupRoute(role, m, q, body) {
   if (draftId) {
     const existing = db.prepare('SELECT * FROM groups WHERE create_request_id=? AND archived=0').get(draftId);
     if (existing) {
+      cards.checkRetry(existing.group_id,body.agent_projects);
       if ((existing.zcode_binding === 'creating' && body.zcode_project) || (existing.codex_binding === 'creating' && body.codex_project_id)) {
         try {
           if (existing.zcode_binding === 'creating' && body.zcode_project) {
@@ -293,7 +294,7 @@ async function createGroupRoute(role, m, q, body) {
     db.exec('BEGIN IMMEDIATE');
     db.prepare(`INSERT INTO groups(group_id,name,zcode_session,zcode_workspace,zcode_binding,codex_thread,codex_workspace,codex_binding,created_at,create_request_id)
       VALUES(?,?,?,?,?,?,?,?,?,?)`).run(groupId, name, zcSession, zcWorkspace, zcSession ? 'ready' : omit.includes('zcode')?'absent':'creating', cxThread, cxWorkspace, cxThread ? 'ready' : omit.includes('codex')?'absent':'creating', now(), draftId);
-    cards.add(groupId,ids);
+    cards.add(groupId,ids,body.agent_projects);
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
@@ -1094,7 +1095,7 @@ const server = http.createServer(async (req, res) => {
     const role = registering ? 'registration' : authenticate(req);
     const path=url.pathname,owner=role==='owner-panel'||role==='owner';
     if(role.startsWith('agent-')){
-      if(!/^\/v1\/agent\/(me|send|ack|inbox|wait)$/.test(path) && path!=='/v1/files'){
+      if(!/^\/v1\/agent\/(me|send|ack|inbox|wait|project-task|project-result)$/.test(path) && path!=='/v1/files'){
         const dl=path.match(/^\/v1\/files\/([0-9a-f-]{36})\/download$/);
         if(!dl||!cards.canReadFile(role,dl[1])) fail(403,'Not an agent resource');
       }

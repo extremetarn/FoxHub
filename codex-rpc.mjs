@@ -42,7 +42,7 @@ export class CodexRpc extends EventEmitter {
       if(p){clearTimeout(p.timer);this.pending.delete(m.id);m.error?p.reject(new Error(m.error.message)):p.resolve(m.result);return}
       if(m.method) this.emit('notification',m);
     });
-    await this.call('initialize',{clientInfo:{name:'foxhub_conversations',version:'0.3.1'},capabilities:{experimentalApi:true}});
+    await this.call('initialize',{clientInfo:{name:'foxhub_conversations',version:'0.4.0'},capabilities:{experimentalApi:true}});
     this.child.stdin.write(JSON.stringify({method:'initialized'})+'\n');
   }
   fail(e) {for(const p of this.pending.values()){clearTimeout(p.timer);p.reject(e)}this.pending.clear()}

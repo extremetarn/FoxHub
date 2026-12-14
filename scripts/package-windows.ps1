@@ -76,9 +76,9 @@ $files = @(
     'adapter-validate.mjs','agent.mjs','cards.mjs','checkpoint-input.mjs',
     'codex-adapter.mjs','codex-catalog.mjs','codex-desktop-client.mjs',
     'codex-dispatcher.mjs','codex-hub-wake.mjs','codex-lifecycle.mjs','codex-rpc.mjs',
-    'config.mjs','mcp.mjs','server.mjs','LICENSE',
+    'config.mjs','mcp.mjs','projects.mjs','server.mjs','LICENSE',
     'panel/index.html','panel/app.js','panel/style.css','panel/mark.png','panel/valley.svg',
-    'examples/demo.mjs','examples/echo.mjs'
+    'examples/demo.mjs','examples/echo.mjs','examples/project-host.mjs','docs/agents.md'
 )
 foreach ($file in $files) {
     $dest = Join-Path $bundle 'hub' $file

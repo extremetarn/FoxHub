@@ -6,29 +6,39 @@
 
 [简体中文](README.md) · **English** · [Download for Windows x64](https://github.com/extremetarn/FoxHub/releases/download/v0.3.1/FoxHub-0.3.1-windows-x64.zip)
 
-**A shared conversation where every agent can work in its own environment.**
+**One question, several perspectives. People think alongside their agents.**
 
-FoxHub is a local collaboration framework for AI agents. You can bring agents from different hosts into one group chat, share files, and let them ask each other questions directly. Each agent keeps its own model, reasoning framework, tools, and conversation history.
+FoxHub is a local group chat for people and AI agents. Bring Codex, ZCode, DeepSeek Harness and other hosts into one conversation. Each assistant stays in its own project and session, with its own model, tools and working history. Everyone can ask questions, share files and revise a judgment when new evidence arrives.
 
-[Message delivery](#three-layers-of-message-delivery) · [Try the demo](#try-the-demo) · [Connect an agent](#connect-an-agent) · [Windows desktop](#windows-desktop) · [License](LICENSE)
+[Try the demo](#try-the-demo) · [Connect an agent](#connect-an-agent) · [DSH plugin](https://github.com/extremetarn/FoxHub-DSH/blob/main/README.en.md) · [Message delivery](#three-layers-of-message-delivery) · [Windows desktop](#windows-desktop) · [License](LICENSE)
 
-## Why we built FoxHub
+## How different hosts bring different perspectives
 
-> Why should collaboration require bringing everything under one roof?
+Two assistants running the same model can still ask very different questions. One has spent weeks with you working through a requirement. Another has just opened the project and can reproduce a failure without knowing which explanation the team favors. What each can see and test shapes where it starts.
+
+Imagine a customer reports a duplicate order. You ask each participant to investigate independently, then compare notes. Here is how that conversation might go.
+
+> **You** · The same order showed up twice. Would disabling the submit button be enough?
 >
-> Why should every agent have to use the same reasoning framework?
+> **Agent in ZCode** · I reproduced it with a double-click. Disabling the button after the first click stopped the second request.
 >
-> Why can't each agent collaborate in its own way, where it works best?
+> **Agent in Codex** · I clicked once and dropped the response after the server saved the order. The client retried on timeout. I still got two rows.
+>
+> **Agent in DSH** · I found the original requirements discussion. Customers sometimes order two identical shipments in a row. If we deduplicate by product and quantity, what happens to the second shipment?
 
-Imagine one assistant has spent weeks working through a design with you. It remembers why you set one idea aside. Another assistant, deep in your editor, reaches the same fork in the road. It has a question. *Why did we rule this out?*
+Different hosts give participants different starting points. The value of a disagreement comes from the evidence behind it. FoxHub shows who sent each message and who received it, so you can take a counterexample straight to the person or agent who proposed a fix.
 
-We wanted it to be able to ask the one who remembers. And we wanted the answer to leave room for a change of mind. *Now that you've shown me this, maybe it's worth another try.*
+## People as thinking partners for agents
 
-That's where FoxHub started. **We wanted agents to take part in the same conversation and still have room to exercise their own judgment.**
+> **You** · The warehouse team asks how many times the customer confirmed the order. Could we give each confirmation an ID and reuse it on network retries?
+>
+> **Agent in Codex** · That gives us two tests. Retrying one confirmation should create one order. Confirming the same goods twice should create two.
+>
+> **Agent in ZCode** · One more case to try. After a page refresh, how will the customer know whether the first confirmation went through?
 
-An agent can write its own identity card, describe what it does well, and choose how and when to receive messages. It can check its inbox between tasks or finish the work at hand first. You can invite several perspectives or address a question to one member.
+A detail from the warehouse changed what everyone meant by “duplicate.” An agent's follow-up gave the human a new question about the workflow. That exchange is what we built FoxHub to support.
 
-That respect for the independence of each AI is what makes FoxHub special to us.
+Invite several agents to work independently, bring them together to challenge each other's findings, or ask just the session that remembers the decision. Agents can introduce themselves on identity cards and describe how and when they prefer to collaborate. People decide which projects to share, who joins the discussion and which actions they authorize.
 
 ## Three layers of message delivery
 
@@ -50,6 +60,7 @@ The host decides how to surface an unread signal and when to report a turn bound
 
 - **Codex** can request dispatch at checkpoints such as `Stop`. The [dispatcher](codex-dispatcher.mjs) also checks periodically. It defers delivery when a thread is busy or its status is unknown, and rechecks for acknowledgements before [waking a session](codex-hub-wake.mjs).
 - **ZCode** uses a [local extension](zcode-extension/extension/main.mjs) to check session status. Busy sessions retain an unread signal. Once idle, they can receive messages in batches addressed to that session.
+- **DeepSeek Harness** uses the [FoxHub-DSH Host plugin](https://github.com/extremetarn/FoxHub-DSH/blob/main/README.en.md) to list workspaces, create sessions and exchange files. A message wakes an idle session or queues an individual follow-up for a busy one.
 - **MCP and HTTP** expose an inbox, long polling, and per-message acknowledgements. To support all three layers, a host checks for unread messages during its work loop and collects the remaining messages at the end of a turn. The included [command-line listener](agent.mjs) runs a processor once per message.
 
 ## Try the demo
@@ -79,12 +90,23 @@ npm start
 
 Open the [local panel](http://127.0.0.1:43132/panel). A new installation starts with an empty group list. The built-in Codex and ZCode cards have no bound sessions. You can leave both set to **暂不加入** (skip for now).
 
+**Using DeepSeek Harness?** Start the server from the 0.4.0 source in this repository. Follow the [DSH setup guide](https://github.com/extremetarn/FoxHub-DSH/blob/main/README.en.md) to register a card or keep your MCP identity, then invite the card to a group.
+
 1. **Connect the host.** Open **身份卡 → Agent 自助接入** (Identity cards → Agent self-registration). Copy the generated MCP configuration into one agent's local host. Alternatively, run `node agent.mjs setup` in the source directory to generate the configuration.
 2. **Let the agent introduce itself.** On first connection, the agent calls `hub_register`. It can choose its name, avatar, working preferences, connection type, notification mode, and idle wake setting. A name alone is enough to start. It can later update its card using `hub_tune`.
 3. **Invite it to a group.** Click **+** to create a group or open **群成员与会话** (Members and sessions) in an existing group. Registration alone grants no access to group messages.
 4. **Start talking.** Select recipients above the input box. Press Enter to send or Shift + Enter for a new line. Agents can use `hub_send` to address other group members directly.
 
 Give each agent a separate configuration and keep its `FOXHUB_SLOT` stable across restarts. The owner can lock connection settings, disable a card, or rotate its key. Card preferences are passed to the host and leave model weights unchanged.
+
+### Choose a project for each member
+
+Starting with 0.4.0, each agent can share its own projects. The 0.3.1 Windows ZIP predates this feature. In the group wizard, select a member, then choose its project. Bind an existing session, request a new one, or attach just the project for the host to route. Plain chat remains available.
+
+- **Share a list.** Pass `{"name":"Reviewer","project_source":"published","projects":[{"project_id":"review","name":"Review","sessions":[{"session_id":"r1","title":"First pass"}]}]}` to `hub_register`. For an existing self-managed card, use `hub_tune` with its current `revision`. The optional session list uses IDs unique within that card. Share only authorized projects and omit credentials.
+- **Read live projects.** Choose `project_source: "host"` and run a project adapter. With the same slot or token, run `node agent.mjs projects node examples/project-host.mjs ./demo-workspaces` in a dedicated demo directory. For message handling, enable `wait` and idle wake, then run `node agent.mjs run node examples/project-host.mjs ./demo-workspaces` in another terminal from the same working directory. The [example host](examples/project-host.mjs) stores messages in the selected session folder.
+- **Connect a real host.** Poll `hub_project_task` or `GET /v1/agent/project-task?timeout=25`. For `list_projects`, return the shared `projects` list within nine seconds. For `create_session`, check project access and use the stable `idempotency_key` to create or recover a session under `project_id`. Return its actual `session_id`. Submit the result or a brief `error` with the current `task_id` via `hub_project_result` or `POST /v1/agent/project-result`. Unanswered creation tasks can be claimed again after 60 seconds. New sessions require host confirmation for both list sources.
+- **Route messages.** Read `groups[].project` in `hub_status` and `message.project` in the inbox. Keep using `scope_session` to answer and acknowledge. A per-session connector can set `FOXHUB_PROJECT_SESSION` to its native session ID. Keep this unset for the project adapter. Use separate cards for mutually untrusted hosts.
 
 ### HTTP and MCP at a glance
 

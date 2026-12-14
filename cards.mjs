@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { createProjects } from './projects.mjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const digest = data => createHash('sha256').update(data).digest('hex');
 const builtins = ['owner', 'zcode', 'codex'];
-const publicCols = 'id,name,access,signal,wake,profile,avatar,revision,enabled,self_managed';
+const publicCols = 'id,name,access,signal,wake,profile,avatar,revision,enabled,self_managed,project_source';
 const time = () => new Date().toISOString();
 export function createCards({db, fail, messageView, route, requireGroup, send, root}) {
   db.exec(`
@@ -35,9 +36,14 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
   if (!db.prepare('PRAGMA table_info(identities)').all().some(c => c.name === 'self_managed')) {
     db.exec('ALTER TABLE identities ADD COLUMN self_managed INTEGER NOT NULL DEFAULT 0');
   }
+  if (!db.prepare('PRAGMA table_info(identities)').all().some(c => c.name === 'project_source')) {
+    db.exec("ALTER TABLE identities ADD COLUMN project_source TEXT NOT NULL DEFAULT 'none'");
+  }
+  db.exec("UPDATE identities SET project_source='native' WHERE access IN ('codex','zcode') AND project_source!='native'");
   const one = db.prepare(`SELECT ${publicCols} FROM identities WHERE id=?`);
   const get = id => one.get(id);
   const roleOf = token => db.prepare('SELECT id FROM identities WHERE token_hash=? AND enabled=1').get(digest(token))?.id;
+  const projects = createProjects({db, fail, route, get, roleOf, requireGroup});
   function transaction(fn) {
     db.exec('BEGIN IMMEDIATE');
     try { const out=fn(); db.exec('COMMIT'); return out; }
@@ -47,7 +53,8 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
     const list = [];
     if(group.zcode_binding==='ready' && group.zcode_session) list.push({id:'zcode',target:group.zcode_session});
     if(group.codex_binding==='ready' && group.codex_thread) list.push({id:'codex',target:group.codex_thread});
-    return list.concat(db.prepare('SELECT agent AS id,scope AS target FROM group_agents WHERE group_id=? ORDER BY rowid').all(group.group_id));
+    return list.concat(db.prepare(`SELECT a.agent AS id,a.scope AS target FROM group_agents a
+      LEFT JOIN project_bindings p USING(scope) WHERE a.group_id=? AND (p.state IS NULL OR p.state='ready') ORDER BY a.rowid`).all(group.group_id));
   }
   function plan(group, ids) {
     const targets = new Map(members(group).map(m=>[m.id,m.target]));
@@ -62,24 +69,52 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
       return {role:id,native_target:target,state,transport};
     });
   }
-  function checkIds(ids) {
-    if(!Array.isArray(ids)||ids.some(id=>typeof id!=='string'||builtins.includes(id)||!get(id)?.enabled)) fail(400,'无效的身份卡');
+  function checkIds(ids,groupId) {
+    const retained=id=>groupId && db.prepare('SELECT 1 FROM group_agents WHERE group_id=? AND agent=?').get(groupId,id);
+    if(!Array.isArray(ids)||ids.some(id=>typeof id!=='string'||builtins.includes(id)||(!get(id)?.enabled&&!retained(id)))) fail(400,'无效的身份卡');
     return [...new Set(ids)];
   }
-  function add(gid,ids) {
-    const insert=db.prepare('INSERT OR IGNORE INTO group_agents VALUES(?,?,?)');
-    for(const id of ids) insert.run(gid,id,randomUUID());
+  function checkRetry(gid,choices) {
+    if (choices===undefined) return;
+    if (!choices || typeof choices !== 'object' || Array.isArray(choices)) fail(400,'无效的项目绑定');
+    const bound=projects.bindings(gid);
+    for (const id of new Set([...Object.keys(bound),...Object.keys(choices)])) {
+      const p=bound[id], next=choices[id];
+      if (!p && next===null) continue;
+      if (!p || !next || p.project_id!==next.project_id || p.mode!==next.mode ||
+          (p.mode==='existing' && p.session_id!==next.session_id))
+        fail(409,'该草稿已创建群聊，请在群成员与会话中换绑项目');
+    }
+  }
+  function remove(agent,scope) {
+    db.prepare("UPDATE deliveries SET state='cancelled',error='移出本群或更换项目',updated_at=? WHERE role=? AND native_target=? AND state IN ('waiting','inbox','notified')").run(time(),agent,scope);
+    db.prepare('DELETE FROM group_agents WHERE scope=?').run(scope);
+  }
+  // Called inside the same transaction as group creation or membership changes.
+  // An omitted key preserves the existing binding. Explicit null returns to generic delivery.
+  function add(gid,ids,choices={}) {
+    if (!choices || typeof choices !== 'object' || Array.isArray(choices) || Object.keys(choices).some(id=>!ids.includes(id)))
+      fail(400,'只能为受邀身份选择项目');
+    const insert=db.prepare('INSERT INTO group_agents(group_id,agent,scope) VALUES(?,?,?)');
+    const find=db.prepare('SELECT scope FROM group_agents WHERE group_id=? AND agent=?');
+    for (const id of ids) {
+      const prior=find.get(gid,id);
+      if (prior && !Object.hasOwn(choices,id)) continue;
+      if (!get(id)?.enabled) fail(409,'请先启用身份卡再更换项目');
+      if (prior) remove(id,prior.scope);
+      const scope=randomUUID();
+      insert.run(gid,id,scope);
+      if (Object.hasOwn(choices,id) && choices[id]!==null) projects.bind(id,scope,choices[id]);
+    }
   }
   route('POST',/^\/panel-members$/,(_r,_m,_q,b)=>transaction(()=>{
     const g=requireGroup(b.group_id);
     if(g.revision!==b.revision) fail(409,'群成员已更新，请重新打开');
-    const ids=checkIds(b.ids);
+    const ids=checkIds(b.ids,g.group_id);
     for(const {agent,scope} of db.prepare('SELECT * FROM group_agents WHERE group_id=?').all(g.group_id)){
-      if(ids.includes(agent)) continue;
-      db.prepare("UPDATE deliveries SET state='cancelled',error='移出本群',updated_at=? WHERE role=? AND native_target=? AND state IN ('waiting','inbox','notified')").run(time(),agent,scope);
-      db.prepare('DELETE FROM group_agents WHERE scope=?').run(scope);
+      if(!ids.includes(agent)) remove(agent,scope);
     }
-    add(g.group_id,ids);
+    add(g.group_id,ids,b.agent_projects);
     db.prepare('UPDATE groups SET revision=revision+1 WHERE group_id=?').run(g.group_id);
     return {saved:true};
   }));
@@ -128,12 +163,13 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
     if (!native && typeof b.self_managed === 'boolean') {
       db.prepare('UPDATE identities SET self_managed=? WHERE id=?').run(+b.self_managed, id);
     }
+    if (!native) projects.configure(id,prev,b);
     prune();
     return {card:get(id),token};
   }
   route('POST',/^\/panel-card$/,(_r,_m,_q,b)=>transaction(()=>save(b)));
   const personalFields = ['name', 'avatar', 'profile'];
-  const connectionFields = ['access', 'signal', 'wake'];
+  const connectionFields = ['access', 'signal', 'wake', 'project_source', 'projects'];
   function checkCardInput(body, allowed) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) fail(400, '请提交身份卡 JSON 对象');
     if (Object.keys(body).some(k => !allowed.includes(k))) fail(403, '不能设置其他身份、群成员或受限字段');
@@ -159,10 +195,19 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
     cards:db.prepare(`SELECT ${publicCols} FROM identities ORDER BY rowid`).all().map(c=>({...c,online:Date.now()-(lastSeen.get(c.id)||0)<45000})),
     appearance:appearance(), connector:root
   });
-  const bindings=id=>db.prepare(`SELECT a.group_id,a.scope,g.name FROM group_agents a JOIN groups g USING(group_id) WHERE agent=? AND archived=0`).all(id);
+  const projectView = row => row.project_id ? {project_id:row.project_id,name:row.project_name,
+    session_id:row.session_id,mode:row.mode} : undefined;
+  const bindings=id=>db.prepare(`SELECT a.group_id,a.scope,g.name,p.project_id,p.name AS project_name,p.session_id,p.mode
+    FROM group_agents a JOIN groups g USING(group_id) LEFT JOIN project_bindings p USING(scope)
+    WHERE agent=? AND archived=0 AND (p.state IS NULL OR p.state='ready')`).all(id)
+    .map(g=>({group_id:g.group_id,scope:g.scope,name:g.name,project:projectView(g)}));
   function self(id) {
     lastSeen.set(id,Date.now());
-    return {card:get(id),groups:bindings(id).map(g=>({...g,members:members(requireGroup(g.group_id)).map(m=>({id:m.id,name:get(m.id).name}))}))};
+    const card=get(id);
+    if (card?.project_source==='published') card.projects=projects.published(id);
+    const project_setup=card?.self_managed && card.project_source==='none' ?
+      'If you support projects, use hub_tune with revision, project_source and projects. Use published for shared projects, host for a live project adapter. Plain chat needs no setup.' : undefined;
+    return {card,project_setup,groups:bindings(id).map(g=>({...g,members:members(requireGroup(g.group_id)).map(m=>({id:m.id,name:get(m.id).name}))}))};
   }
   route('GET',/^\/v1\/agent\/me$/,self);
   route('POST',/^\/v1\/agent\/me$/,(id,_m,_q,b)=>transaction(()=>{
@@ -197,9 +242,10 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
     });
     return {acknowledged:b.seq};
   });
-  const inbox=db.prepare(`SELECT m.*,a.scope FROM group_agents a JOIN groups g USING(group_id)
+  const inbox=db.prepare(`SELECT m.*,a.scope,p.project_id,p.name AS project_name,p.session_id,p.mode
+    FROM group_agents a JOIN groups g USING(group_id) LEFT JOIN project_bindings p USING(scope)
     JOIN deliveries d ON d.role=a.agent AND d.native_target=a.scope JOIN messages m ON m.seq=d.message_seq AND m.group_id=g.group_id
-    WHERE a.agent=? AND g.archived=0 AND (? IS NULL OR a.scope=?) AND m.seq>?
+    WHERE a.agent=? AND g.archived=0 AND (p.state IS NULL OR p.state='ready') AND (? IS NULL OR a.scope=?) AND m.seq>?
       AND d.state IN ('waiting','notified','inbox') AND (?=0 OR d.state!='inbox')
     ORDER BY m.seq LIMIT 51`);
   route('GET',/^\/v1\/agent\/(wait|inbox)$/,async(id,m,q,_b,_raw,req,res)=>{
@@ -215,7 +261,7 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
       lastSeen.set(id,Date.now());
       const rows=inbox.all(id,scope,scope,after,+wait);
       if(!wait||rows.length||Date.now()>=end||res.destroyed){
-        const messages=rows.slice(0,50).map(row=>({...messageView(row),scope_session:row.scope}));
+        const messages=rows.slice(0,50).map(row=>({...messageView(row),scope_session:row.scope,project:projectView(row)}));
         if(messages.length) transaction(()=>{
           const mark=db.prepare("UPDATE deliveries SET state='notified',updated_at=? WHERE message_seq=? AND role=? AND state='waiting'");
           for(const msg of messages) mark.run(time(),msg.seq,id);
@@ -230,6 +276,6 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
       JOIN deliveries d ON d.role=a.agent AND d.native_target=a.scope JOIN messages m ON m.seq=d.message_seq
       JOIN json_each(m.file_ids) f WHERE a.agent=? AND g.archived=0 AND f.value=? LIMIT 1`).get(id,fid);
   }
-  return {get,roleOf,members,checkIds,add,plan,overview,canReadFile,
+  return {get,roleOf,members,checkIds,checkRetry,add,plan,overview,canReadFile,projectBindings:projects.bindings,
     picture: key=>db.prepare('SELECT * FROM hub_images WHERE hash=?').get(key)};
 }

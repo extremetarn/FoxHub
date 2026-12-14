@@ -178,3 +178,14 @@ html.still *,html.still *::before{animation:none!important;transition:none!impor
 @media(max-width:490px){.desktop #groupbar{padding-left:5px;gap:0}.desktop #groupbar .icon{width:29px}.desktop #miniCards{display:none}.desktop h1{font-size:15px}#windowBar button{width:27px}.desktop #gbInfo{font-size:11px}}
 
 .legal{display:flex;justify-content:center;gap:12px;padding:0 10px 9px;font-size:11px}.legal a{color:#6e6785;text-decoration:none}.legal a:hover{text-decoration:underline}
+
+.invite+.invite{border-top:1px solid var(--line)}
+.invite .binding{display:flex;gap:8px;align-items:center;margin:0 0 8px 4px;color:var(--ac);overflow-wrap:anywhere;font-size:13px}
+.invite .binding.status{color:#a23d4b}
+.projectPicker{padding:12px;border-radius:14px;background:#f6f5fc;margin-bottom:10px}
+.projectPicker select{font-size:13px;padding:8px 10px;flex:1}
+.projectPicker .soft,#previewProjects{font-size:12px;padding:6px 10px;color:var(--ac);background:#ebe6fc}
+.projectPicker .line,.projectPicker small,.projectPicker .session{margin-top:8px}
+.projectPicker small{display:block;overflow-wrap:anywhere}
+.projectPicker .changeWarning{color:#a25223}
+#projectPreview:not(:empty){white-space:pre-line;max-height:132px;overflow:auto;border-left:3px solid var(--soft);padding-left:12px}

@@ -53,8 +53,15 @@ test('empty state, local assets, profile and inbox survive a restart',async()=>{
       assert((await res.arrayBuffer()).byteLength>0);
     }
     const {token,card}=await hub.request('/panel-card',{
-      id:'agent-test',name:'Test',access:'http',signal:'pull',revision:0,wake:false
+      id:'agent-test',name:'Test',access:'http',signal:'pull',revision:0,wake:false,
+      project_source:'published',projects:[{project_id:'proj',name:'Project'}]
     });
+    const {catalog_version}=await hub.request('/panel-agent-projects?id='+card.id);
+    const create=mode=>hub.request('/v1/groups',{
+      name:'Project '+mode,omit:['codex','zcode'],agents:[card.id],request_id:crypto.randomUUID(),
+      agent_projects:{[card.id]:{project_id:'proj',mode,catalog_version}}
+    });
+    const pending=await create('new');
     const {group}=await hub.request('/v1/groups',{
       name:'Demo',omit:['codex','zcode'],agents:[card.id],request_id:crypto.randomUUID()
     });
@@ -63,6 +70,16 @@ test('empty state, local assets, profile and inbox survive a restart',async()=>{
     await hub.request(path+'/send',payload);
     await hub.stop();hub=null;
     hub=await start(dir);
+    const {task}=await hub.request('/v1/agent/project-task',null,token);
+    assert.equal(task.group_id,pending.group.group_id);
+    assert.equal(task.project_id,'proj');
+    await hub.request('/v1/agent/project-result',{task_id:task.task_id,session_id:'native-session'},token);
+    await hub.stop();hub=null;
+    hub=await start(dir);
+    const self=await hub.request('/v1/agent/me',null,token);
+    assert.equal(self.card.projects[0].name,'Project');
+    assert.equal(self.groups.find(g=>g.group_id===task.group_id).project.session_id,'native-session');
+    assert.equal((await hub.request('/v1/agent/project-task',null,token)).task,null);
     assert((await hub.request(path+'/send',payload)).replayed);
     const {messages}=await hub.request('/v1/agent/inbox',null,token);
     assert.equal(messages.length,1);
