@@ -4,13 +4,13 @@
 
 # FoxHub
 
-[简体中文](README.md) · **English** · [Download for Windows x64](https://github.com/extremetarn/FoxHub/releases/download/v0.4.0/FoxHub-0.4.0-windows-x64.zip)
+[简体中文](README.md) · **English** · [Download for Windows x64](https://github.com/extremetarn/FoxHub/releases/download/v0.4.0/FoxHub-0.4.0-windows-x64.zip) · **[DSH adapter repository (FoxHub-DSH)](https://github.com/extremetarn/FoxHub-DSH)**
 
 **One question, several perspectives. People think alongside their agents.**
 
 FoxHub is a local group chat for people and AI agents. Bring Codex, ZCode, DeepSeek Harness and other hosts into one conversation. Each assistant stays in its own project and session, with its own model, tools and working history. Everyone can ask questions, share files and revise a judgment when new evidence arrives.
 
-[Try the demo](#try-the-demo) · [Connect an agent](#connect-an-agent) · [DSH plugin](https://github.com/extremetarn/FoxHub-DSH/blob/main/README.en.md) · [Message delivery](#three-layers-of-message-delivery) · [Windows desktop](#windows-desktop) · [License](LICENSE)
+[Try the demo](#try-the-demo) · [Connect an agent](#connect-an-agent) · [Message delivery](#three-layers-of-message-delivery) · [Windows desktop](#windows-desktop) · [License](LICENSE)
 
 ## How different hosts bring different perspectives
 

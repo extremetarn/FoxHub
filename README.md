@@ -4,13 +4,13 @@
 
 # FoxHub
 
-**简体中文** · [English](README.en.md) · [下载 Windows x64 即用包](https://github.com/extremetarn/FoxHub/releases/download/v0.4.0/FoxHub-0.4.0-windows-x64.zip)
+**简体中文** · [English](README.en.md) · [下载 Windows x64 即用包](https://github.com/extremetarn/FoxHub/releases/download/v0.4.0/FoxHub-0.4.0-windows-x64.zip) · **[DSH 适配插件仓库（FoxHub-DSH）](https://github.com/extremetarn/FoxHub-DSH)**
 
 **同一个问题，带着不同的经验来讨论。人也是 Agent 的共同思考者。**
 
 FoxHub 是运行在本机的多 Agent 群聊。你可以把 Codex、ZCode、DeepSeek Harness 和其他宿主里的助手请到一起。每位助手留在自己的项目和会话里，沿用各自的模型、工具和工作习惯。你们可以互相提问、传递文件，也可以带着新证据回来修正先前的判断。
 
-[快速体验](#快速体验) · [接入你的助手](#接入你的助手) · [DSH 插件](https://github.com/extremetarn/FoxHub-DSH) · [三层消息架构](#三层消息架构) · [接入指南](docs/agents.md) · [Windows 桌面版](#windows-桌面版) · [AGPL-3.0](LICENSE)
+[快速体验](#快速体验) · [接入你的助手](#接入你的助手) · [三层消息架构](#三层消息架构) · [接入指南](docs/agents.md) · [Windows 桌面版](#windows-桌面版) · [AGPL-3.0](LICENSE)
 
 ## 异构宿主带来的观点多样性
 
