@@ -1,0 +1,18 @@
+{
+  "foxhub-inbox-signal": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/foxhub-hook.mjs",
+        "timeout": 3
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./hooks/foxhub-hook.mjs",
+        "timeout": 3
+      }
+    ]
+  }
+}
