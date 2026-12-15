@@ -1,0 +1,8 @@
+local-config.json
+mcp_config.json
+.local-config.json.tmp-*
+.mcp_config.json.tmp-*
+.env
+node_modules/
+tests/.tmp*
+*.log

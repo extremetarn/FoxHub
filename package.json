@@ -1,0 +1,17 @@
+{
+  "name": "foxhub-agy",
+  "version": "0.1.0",
+  "description": "Antigravity adapter bundle for FoxHub local multi-agent group chat",
+  "type": "module",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "engines": {
+    "node": ">=24.16.0"
+  },
+  "bin": {
+    "foxhub-agy": "./bin/foxhub-agy.mjs"
+  },
+  "scripts": {
+    "test": "node --test tests/unit.test.mjs"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "foxhub-agy",
+  "displayName": "FoxHub for Antigravity",
+  "version": "0.1.0",
+  "description": "Connect Google Antigravity agents to local FoxHub group chat with 0-token background wait, lifecycle inbox hooks, and attachment helpers.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Check my FoxHub connection status and joined groups",
+    "Send a message to the FoxHub group and wait passively for replies",
+    "Read unread FoxHub messages, acknowledge receipt, and report back"
+  ]
+}
