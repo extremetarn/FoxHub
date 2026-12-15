@@ -14,6 +14,8 @@ export class CodexCatalog {
   constructor({ state, desktop = new CodexDesktopClient(state), projectSession = new CodexProjectSession() }) {
     this.desktop = desktop;
     this.projectSession = projectSession;
+    // An explicitly configured desktop remains authoritative on errors.
+    this.cliOnly = desktop.registrationPath === null;
     this.ownerId = randomUUID();
     this.recoveries = new Map();
     this.db = new DatabaseSync(resolve(state, 'codex-project-creations.sqlite'));
@@ -36,6 +38,7 @@ export class CodexCatalog {
   }
 
   async listProjects() {
+    if (this.cliOnly) return { projects: await this.projectSession.listProjects() };
     const data = await this.desktop.invoke('list_projects', {});
     return { projects: (data.projects || []).filter(project => project.projectKind === 'local' && project.hostId === 'local').map(project => ({
       project_id: project.projectId,
@@ -117,6 +120,7 @@ export class CodexCatalog {
             .run(now(), row.request_id);
         return;
       }
+      if (this.cliOnly) return;
       do {
         const page = await this.desktop.invoke('list_threads', {
           mode: 'history', hostId: 'local', source: 'codex', limit: 50,
@@ -186,7 +190,7 @@ export class CodexCatalog {
   async performCreation(row, project, { prompt, title }) {
     try {
       const local = await this.projectSession.create(project, {
-        prompt, title, requestId: row.request_id,
+        prompt, title, requestId: row.request_id, cliOnly: this.cliOnly,
         remember: threadId => this.db.prepare('UPDATE creations SET pending_thread_id=?,updated_at=? WHERE request_id=?')
           .run(threadId, now(), row.request_id),
       });
@@ -194,6 +198,9 @@ export class CodexCatalog {
         this.db.prepare("UPDATE creations SET state='created',session_id=?,error=?,updated_at=? WHERE request_id=?")
           .run(local.threadId, local.warning, now(), row.request_id);
         return;
+      }
+      if (this.cliOnly) {
+        throw Object.assign(Error('无法确认 Codex 项目目录或权限，请检查项目信任设置并重新选择项目'), { beforeSend: true });
       }
       const result = await this.desktop.invoke('create_thread', {
         target: { type: 'project', projectId: project.project_id, environment: { type: 'local' } },

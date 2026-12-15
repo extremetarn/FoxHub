@@ -183,7 +183,7 @@ FoxHub 预置了 Codex 和 ZCode 身份卡。Codex 通过 CLI 适配器接入，
 
 | 宿主 | 本机要求 |
 | --- | --- |
-| Codex | 需要支持 `app-server --stdio` 的 Codex CLI。可用 `FOXHUB_CODEX_EXE` 指定可执行文件。Windows 上若未指定或启动失败，会按版本从新到旧查找商店版，最后尝试 PATH。通过项目新建会话另需兼容的 Windows 桌面宿主提供本机注册配置，由 `FOXHUB_DESKTOP_CONFIG` 指向。仓库不附带此配置 |
+| Codex | 需要支持 `app-server --stdio` 的 Codex CLI。可用 `FOXHUB_CODEX_EXE` 指定可执行文件。Windows 上若未指定或启动失败，会按版本从新到旧查找商店版，最后尝试 PATH。未设置 `FOXHUB_DESKTOP_CONFIG` 时，项目列表和新建会话直接使用支持 `project/list` 的本机 CLI。已设置时，项目列表由登记的桌面宿主提供。 |
 | ZCode | 按 [FoxHub-ZCode](https://github.com/extremetarn/FoxHub-ZCode) 的说明添加本地插件市场，安装 FoxHub for ZCode 与 FoxExec。前者需要 `sessions.read` 和 `sessions.write`，后者需要 PATH 上的 Node.js 24.16.0 或更高版本。主仓的 [zcode-extension/](../zcode-extension/) 与市场中的会话扩展相同，只启用一份。Windows 面板启动入口可用 `FOXHUB_ZCODE_EXE` 指定程序路径 |
 
 原生模式支持通过 `hub_read` 显式读取绑定群的上下文，也能使用本机文件工具，请按宿主实际权限评估接入范围。自定义 Agent 建议使用独立身份卡和 `agent.mjs`。
@@ -192,9 +192,11 @@ FoxHub 预置了 Codex 和 ZCode 身份卡。Codex 通过 CLI 适配器接入，
 
 在 Windows 上，已登记的 Codex 桌面实例重启后可能更换管道。FoxHub 只在请求尚未写入且原管道不存在时尝试恢复。找到唯一候选后，先核对原登记会话的本机元数据。原请求成功后才更新登记文件。如果没有可用实例、存在多个候选或原会话无法核验，面板会提示打开客户端或重新登记。发送后断线时，请先核对会话内容，避免重复发送。
 
-在群向导或换绑窗口选择「在项目中新建会话」时，FoxHub 会请求本机 Codex 读取该目录的有效配置。桌面项目和 app-server 项目必须按完整根目录唯一匹配，用户配置也必须明确将该目录列为可信。满足条件时，FoxHub 通过 app-server 在该项目创建会话，首轮结束后释放写入权。已有会话保持原设置。
+在群向导或换绑窗口选择「在项目中新建会话」时，未登记桌面的 FoxHub 会列出本机 CLI 中只有一个根目录、且目录和项目 ID 都唯一的项目。创建前会再次核对目录、项目 ID 和 Codex 的信任设置。若未指定沙箱和审批策略，新会话沿用 Codex 的默认设置。
 
-只有桌面选择了完全访问、用户层明确配置了 `danger-full-access`、该配置在目标目录仍然生效且没有单独的审批规则时，FoxHub 才沿用完全访问对应的免审批模式。显式审批规则、只读和工作区写入由 Codex 执行。信任项目本身不会开启完全访问。缺少兼容接口或无法确认目标时，沿用原桌面新建流程，可能仍需在 Codex 中确认权限。
+已登记桌面时，FoxHub 按完整根目录匹配桌面项目和 app-server 项目。通过 app-server 新建会话前，用户配置及目录的有效配置都必须明确将该目录列为可信。首轮结束后 FoxHub 释放写入权。已有会话保持原设置。
+
+只有桌面选择了完全访问、用户层明确配置了 `danger-full-access`、该配置在目标目录仍然生效且没有单独的审批规则时，FoxHub 才沿用完全访问对应的免审批模式。显式审批规则、只读和工作区写入由 Codex 执行。信任项目本身不会开启完全访问。缺少兼容接口或无法确认目标时，已登记的桌面可以接手新建流程。仅使用 CLI 时，FoxHub 会停止创建。
 
 ### ZCode 暂未接收
 

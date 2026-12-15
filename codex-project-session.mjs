@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { DatabaseSync } from 'node:sqlite';
 import { homedir } from 'node:os';
-import { isAbsolute, normalize, resolve } from 'node:path';
+import { basename, isAbsolute, normalize, resolve } from 'node:path';
 import { CodexRpc } from './codex-rpc.mjs';
 
 function pathKey(value) {
@@ -27,7 +27,7 @@ export function desktopSelection(home = process.env.CODEX_HOME || resolve(homedi
 
 // config/read merges user, managed and project layers for this exact cwd.
 // Never manufacture access from a trust entry, conversation history or a group prompt.
-export function projectPolicy(cwd, { config, layers, origins }, selection) {
+export function projectPolicy(cwd, { config, layers, origins }, selection, { allowDefaults = false } = {}) {
   const key = pathKey(cwd);
   const user = layers?.find(layer => layer.name?.type === 'user' && !layer.disabledReason)?.config;
   const trusted = projects => Object.entries(projects ?? {}).some(([dir, settings]) =>
@@ -41,25 +41,40 @@ export function projectPolicy(cwd, { config, layers, origins }, selection) {
     if (selection !== 'full-access') return null;
     if (config.approval_policy == null && !origins?.approval_policy) return { approvalPolicy: 'never' };
   }
-  return config.sandbox_mode || config.approval_policy ? {} : null;
+  // With no desktop registration, leave unspecified permissions to Codex.
+  // Trust above is mandatory even when thread/start takes no policy overrides.
+  return config.sandbox_mode || config.approval_policy || allowDefaults ? {} : null;
 }
 
-async function matchingProject(rpc, cwd) {
-  // Legacy desktop project IDs differ from app-server IDs. Resolve by exact
-  // local root only. Parent directories, duplicates and multi-root projects
-  // cannot be used as evidence of the requested workspace.
-  const matches = [], seen = new Set();
+// Use the same mapping for picker entries and the final preflight. A multi-root
+// project can make a single-root entry ambiguous, even across separate pages.
+async function localProjects(rpc) {
+  const byRoot = new Map(), ids = new Set(), duplicateIds = new Set(), seen = new Set();
   let cursor;
   do {
     const page = await rpc.call('project/list', { limit: 100, ...(cursor ? { cursor } : {}) });
     for (const item of page.data) {
-      if (item.roots?.some(root => pathKey(root.path) === pathKey(cwd))) matches.push(item);
+      if (!Array.isArray(item?.roots) || (item.hostId && item.hostId !== 'local')) continue;
+      if (ids.has(item.id)) duplicateIds.add(item.id);
+      ids.add(item.id);
+      for (const root of item.roots) {
+        const key = pathKey(root?.path);
+        if (!key) continue;
+        if (byRoot.has(key) || item.roots.length !== 1 || typeof item.id !== 'string' || !item.id.trim()) {
+          byRoot.set(key, null);
+          continue;
+        }
+        byRoot.set(key, {
+          project_id: item.id, host_id: 'local', path: root.path,
+          name: item.name || basename(root.path) || root.path,
+        });
+      }
     }
     cursor = page.nextCursor;
-    if (seen.has(cursor) || matches.length > 1) return null;
+    if (cursor && seen.has(cursor)) throw Error('Codex 项目列表返回重复的分页游标');
     seen.add(cursor);
   } while (cursor);
-  return matches.length === 1 && matches[0].roots.length === 1 ? matches[0].id : null;
+  return [...byRoot.values()].filter(p => p && !duplicateIds.has(p.project_id));
 }
 
 export class CodexProjectSession {
@@ -68,7 +83,19 @@ export class CodexProjectSession {
     this.selection = selection;
   }
 
-  async prepare(project) {
+  async listProjects() {
+    const rpc = this.connect();
+    try {
+      await rpc.start();
+      return await localProjects(rpc);
+    } catch (cause) {
+      const reason = cause.code === 'ENOENT' ? '找不到 Codex CLI，请检查 FOXHUB_CODEX_EXE'
+        : '请确认本机 Codex CLI 支持 project/list';
+      throw Object.assign(Error(reason, { cause }), { status: 503 });
+    } finally { rpc.close(); }
+  }
+
+  async prepare(project, { cliOnly = false } = {}) {
     const cwd = project.path;
     if (project.host_id !== 'local' || !pathKey(cwd)) return null;
     const rpc = this.connect();
@@ -76,12 +103,14 @@ export class CodexProjectSession {
     try {
       await rpc.start();
       const settings = await rpc.call('config/read', { cwd, includeLayers: true });
-      const policy = projectPolicy(cwd, settings, this.selection());
+      const policy = projectPolicy(cwd, settings, this.selection(), { allowDefaults: cliOnly });
       if (!policy) return null;
-      const projectId = await matchingProject(rpc, cwd);
-      if (!projectId) return null;
+      // Desktop project IDs can differ from CLI IDs. A CLI selection must
+      // still match both the exact root and the original app-server ID.
+      const match = (await localProjects(rpc)).find(p => pathKey(p.path) === pathKey(cwd));
+      if (!match || (cliOnly && match.project_id !== project.project_id)) return null;
       ready = true;
-      return { rpc, params: { cwd, projectId, ...policy } };
+      return { rpc, params: { cwd, projectId: match.project_id, ...policy } };
     } catch {
       // Compatibility with desktop-only installations and older CLIs. No
       // thread/start or turn/start has occurred at this point.
@@ -89,8 +118,8 @@ export class CodexProjectSession {
     } finally { if (!ready) rpc.close(); }
   }
 
-  async create(project, { prompt, title, requestId, remember }) {
-    const plan = await this.prepare(project);
+  async create(project, { prompt, title, requestId, remember, cliOnly = false }) {
+    const plan = await this.prepare(project, { cliOnly });
     if (!plan) return null;
     const { rpc, params } = plan;
     // Once thread/start is attempted, never create another thread via the
