@@ -26,6 +26,27 @@ test('Codex receipts distinguish waiting for a writer from waiting for an idle t
   assert.match(receipt('Target thread is active'),/codex 等待空闲/);
 });
 
+test('new and resumed group wizards report unconfirmed Codex permissions without a second creation',async()=>{
+  const f=await fixture();
+  try {
+    writeFileSync(join(f.dir,'codex-catalog.mjs'),`
+      let prior;
+      export const lookupCreation=()=>prior;
+      export const createSession=()=> {
+        if (prior) throw Error('duplicate creation');
+        return prior={state:'failed',error:'Codex 未确认继承桌面完全访问和免审批设置'};
+      };`);
+    const body={name:'Permissions',request_id:crypto.randomUUID(),omit:['zcode'],codex_project_id:'local-project'};
+    const first=await f.api('/v1/groups',body);
+    assert.match(first.error,/群已创建，Codex 未绑定。Codex 未确认继承/);
+    assert.equal(first.group.codex_thread,null);
+    const again=await f.api('/v1/groups',body);
+    assert.equal(again.replayed,true);
+    assert.equal(again.group.group_id,first.group.group_id);
+    assert.equal(again.error,first.error);
+  } finally {f.close();}
+});
+
 test('attachments preserve names and ids, preview only inline raster signatures for the owner panel',async()=>{
   const f=await fixture();
   try {

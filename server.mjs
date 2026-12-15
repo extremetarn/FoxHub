@@ -275,7 +275,18 @@ route('POST', /^\/v1\/groups$/, async (role, m, q, body) => {
   return await createGroupRoute(role, m, q, body);
   } finally { activeGroupCreates.delete(createToken); }
 });
+function groupCreationResult(groupId, codexCreation, replayed = false) {
+  const group = groupView(db.prepare('SELECT * FROM groups WHERE group_id=?').get(groupId));
+  const result = { group };
+  if (replayed) result.replayed = true;
+  if (group.codex_binding === 'creating' && codexCreation?.state === 'failed') {
+    const reason = String(codexCreation.error || '会话创建失败').slice(0, 200);
+    result.error = `群已创建，Codex 未绑定。${reason}。请在「群成员与会话」中重新绑定。`;
+  }
+  return result;
+}
 async function createGroupRoute(role, m, q, body) {
+  let codexCreation;
   if (Object.keys(body).some(k => !['name', 'zcode_session', 'codex_thread', 'zcode_workspace', 'codex_workspace', 'zcode_project', 'codex_project_id', 'title', 'prompt', 'request_id','agents','omit','agent_projects'].includes(k))) fail(400, 'Unknown field');
   const ids = cards.checkIds(body.agents??[]);
   const omit=body.omit??[];
@@ -316,6 +327,7 @@ async function createGroupRoute(role, m, q, body) {
               await new Promise(ok => setTimeout(ok, 1500));
               created = await catalog.getCreation(created.request_id ?? cxKeyR);
             }
+            codexCreation = created;
             if (created?.session_id) {
               assertSessionFree(existing.zcode_session, created.session_id, existing.group_id);
               const updR = db.prepare("UPDATE groups SET codex_thread=?, codex_workspace=?, codex_binding='ready' WHERE group_id=? AND revision=? AND codex_binding='creating' AND codex_thread IS NULL AND archived=0")
@@ -325,7 +337,7 @@ async function createGroupRoute(role, m, q, body) {
           }
         } catch (error) { appendFileSync(resolve(STATE, 'http.log'), `${now()} group-create resume ${draftId}: ${String(error?.message || error).slice(0, 140)}\n`); }
       }
-      return { group: groupView(db.prepare('SELECT * FROM groups WHERE group_id=?').get(existing.group_id)), replayed: true };
+      return groupCreationResult(existing.group_id, codexCreation, true);
     }
   }
   let zcSession = body.zcode_session ?? null;
@@ -375,6 +387,7 @@ async function createGroupRoute(role, m, q, body) {
       await new Promise(ok => setTimeout(ok, 1500));
       created = await catalog.getCreation(created.request_id ?? cxKey);
     }
+    codexCreation = created;
     if (created?.session_id) {
       const current = db.prepare('SELECT * FROM groups WHERE group_id=?').get(groupId);
       assertSessionFree(current.zcode_session, created.session_id, groupId);
@@ -383,7 +396,7 @@ async function createGroupRoute(role, m, q, body) {
       if (!updCx.changes) appendFileSync(resolve(STATE, 'http.log'), now() + ' late cx creation not bound (owner changed group mid-await); native thread kept: ' + created.session_id + String.fromCharCode(10));
     }
   }
-  return { group: groupView(db.prepare('SELECT * FROM groups WHERE group_id=?').get(groupId)) };
+  return groupCreationResult(groupId, codexCreation);
 }
 route('POST', /^\/v1\/groups\/([0-9a-f-]{36})\/bind$/, async (role, m, q, body) => {
   const row = db.prepare('SELECT * FROM groups WHERE group_id=? AND archived=0').get(m[1]);

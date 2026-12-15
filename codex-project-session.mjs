@@ -10,16 +10,19 @@ function pathKey(value) {
   return process.platform === 'win32' ? path.toLowerCase() : path;
 }
 
-// The desktop selector is host-wide, not proof of permission for a project.
-// Read only the selector, and do not guess which desktop account is active.
+// A desktop mode is a local user preference. Project trust is checked separately.
 export function desktopSelection(home = process.env.CODEX_HOME || resolve(homedir(), '.codex')) {
   let db;
   try {
     db = new DatabaseSync(resolve(home, '.codex-global-state.sqlite'), { readOnly: true });
-    const rows = db.prepare("SELECT value FROM settings WHERE scope LIKE 'electron-owner-atoms:%' AND key=? LIMIT 2")
-      .all('permission-selection-by-host-id:local');
-    if (rows.length !== 1) return null;
-    const selection = JSON.parse(rows[0].value);
+    const rows = db.prepare(`SELECT scope,key,value FROM settings WHERE scope LIKE 'electron-owner-atoms:%'
+      AND key IN ('permission-selection-by-host-id:local','agent-mode-by-host-id') LIMIT 3`).all();
+    if (new Set(rows.map(row => row.scope)).size !== 1) return null;
+    const selectors = rows.filter(row => row.key === 'permission-selection-by-host-id:local');
+    if (selectors.length !== 1 || rows.length > 2) return null;
+    const selection = JSON.parse(selectors[0].value);
+    const modes = rows.find(row => row.key === 'agent-mode-by-host-id');
+    if (modes && JSON.parse(modes.value)?.local !== selection.agentMode) return null;
     return selection.kind === 'agent-mode' ? selection.agentMode : null;
   } catch { return null; }
   finally { db?.close(); }
@@ -34,15 +37,22 @@ export function projectPolicy(cwd, { config, layers, origins }, selection, { all
     pathKey(dir) === key && settings?.trust_level === 'trusted');
   if (!key || !trusted(user?.projects) || !trusted(config?.projects)) return null;
   if (config.default_permissions || config.profile) return {};
+  const configured = name => config[name] != null || origins?.[name] != null ||
+    layers.some(layer => !layer.disabledReason && layer.config?.[name] != null);
+  const hasApproval = configured('approval_policy') || configured('approvals_reviewer');
   if (config.sandbox_mode === 'danger-full-access') {
     // Do not let a repository config select full access. Codex remains the
     // authority for the sandbox and all explicit approval policies.
     if (user.sandbox_mode !== config.sandbox_mode || origins?.sandbox_mode?.name?.type !== 'user') return null;
     if (selection !== 'full-access') return null;
-    if (config.approval_policy == null && !origins?.approval_policy) return { approvalPolicy: 'never' };
+    if (!hasApproval) return { approvalPolicy: 'never' };
   }
-  // With no desktop registration, leave unspecified permissions to Codex.
-  // Trust above is mandatory even when thread/start takes no policy overrides.
+  // The desktop can store full access solely in its local selector. An independent
+  // app-server otherwise starts with its own defaults. Leave configured policies
+  // (including project and managed settings) in Codex's hands.
+  const hasSandbox = ['sandbox_mode', 'default_permissions', 'profile', 'sandbox_workspace_write', 'permissions'].some(configured);
+  if (selection === 'full-access' && origins && !hasApproval && !hasSandbox)
+    return { sandbox: 'danger-full-access', approvalPolicy: 'never' };
   return config.sandbox_mode || config.approval_policy || allowDefaults ? {} : null;
 }
 
@@ -102,13 +112,13 @@ export class CodexProjectSession {
     let ready = false;
     try {
       await rpc.start();
-      const settings = await rpc.call('config/read', { cwd, includeLayers: true });
-      const policy = projectPolicy(cwd, settings, this.selection(), { allowDefaults: cliOnly });
-      if (!policy) return null;
       // Desktop project IDs can differ from CLI IDs. A CLI selection must
       // still match both the exact root and the original app-server ID.
       const match = (await localProjects(rpc)).find(p => pathKey(p.path) === pathKey(cwd));
       if (!match || (cliOnly && match.project_id !== project.project_id)) return null;
+      const settings = await rpc.call('config/read', { cwd, includeLayers: true });
+      const policy = projectPolicy(cwd, settings, this.selection(), { allowDefaults: cliOnly });
+      if (!policy) return null;
       ready = true;
       return { rpc, params: { cwd, projectId: match.project_id, ...policy } };
     } catch {
@@ -146,6 +156,10 @@ export class CodexProjectSession {
       threadId = started.thread?.id;
       if (!threadId || started.thread.projectId !== params.projectId || pathKey(started.cwd) !== pathKey(params.cwd))
         throw Error('Codex 新建结果的项目或工作目录不匹配，未发送初始化消息');
+      if (params.approvalPolicy === 'never' &&
+          (started.approvalPolicy !== 'never' || started.sandbox?.type !== 'dangerFullAccess')) {
+        throw Object.assign(Error('Codex 未确认继承桌面完全访问和免审批设置，未发送初始化消息，请检查项目权限或管理策略'), { beforeSend: true });
+      }
       remember(threadId);
       rpc.on('notification', notify);
       rpc.once('transport_closed', release);

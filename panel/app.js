@@ -757,7 +757,10 @@ async function createCxSession(projectId) {
     const c = await (await fetch('/panel-codex-create/' + (creation.request_id ?? '?'))).json();
     creation = c.creation ?? creation;
   }
-  if (creation.state === 'failed') throw new Error('Codex 新建失败：' + (creation.error ?? '?'));
+  if (creation.state === 'failed') {
+    clearOpDraftKey('cx-create');
+    throw new Error('Codex 新建失败：' + (creation.error ?? '?'));
+  }
   if (creation.state === 'unknown') throw new Error('Codex 新建结果未知（' + creation.request_id + '）——请勿重复新建，稍后用换绑绑定');
   if (!creation.session_id) throw new Error('Codex 新建未就绪（状态 ' + (creation.state ?? '?') + '，稍后可用换绑绑定）');
   return creation.session_id;

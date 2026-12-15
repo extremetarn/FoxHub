@@ -14,7 +14,8 @@ const cwd = join(tmpdir(), 'project');
 const item = (id, ...paths) => ({ id, name: 'Project ' + id, roots: paths.map(path => ({ path })) });
 const native = item('native', cwd);
 
-function fixture(t, { page = () => ({ data: [native] }), trust = 'trusted' } = {}) {
+function fixture(t, { page = () => ({ data: [native] }), trust = 'trusted', selection = 'full-access',
+  receipt = { approvalPolicy: 'never', sandbox: { type: 'dangerFullAccess' } } } = {}) {
   const state = mkdtempSync(join(tmpdir(), 'fh-cli-'));
   const calls = [], threadId = randomUUID();
   const requests = method => calls.filter(c => c.method === method).map(c => c.params);
@@ -22,7 +23,7 @@ function fixture(t, { page = () => ({ data: [native] }), trust = 'trusted' } = {
     calls.push({ method: 'desktop', params: method });
     throw Error('desktop must not be used');
   }};
-  const projectSession = new CodexProjectSession({ selection: () => 'full-access', connect: () => {
+  const projectSession = new CodexProjectSession({ selection: () => selection, connect: () => {
     const rpc = new EventEmitter();
     rpc.start = async () => {};
     rpc.close = () => calls.push({ method: 'close' });
@@ -34,7 +35,7 @@ function fixture(t, { page = () => ({ data: [native] }), trust = 'trusted' } = {
           const user = { projects: { [params.cwd]: { trust_level: trust } } };
           return { config: structuredClone(user), layers: [{ name: { type: 'user' }, config: user }], origins: {} };
         }
-        case 'thread/start': return { thread: { id: threadId, projectId: params.projectId }, cwd: params.cwd };
+        case 'thread/start': return { thread: { id: threadId, projectId: params.projectId }, cwd: params.cwd, ...receipt };
         case 'turn/start': return { turn: { id: randomUUID(), status: 'completed' } };
         case 'thread/unsubscribe': return { status: 'unsubscribed' };
         default: throw Error(method);
@@ -77,8 +78,8 @@ test('CLI repeated cursor fails without returning a partial list and closes the 
   assert.equal(requests('close').length, 1);
 });
 
-test('CLI creation uses the trusted project ID and inherits Codex default permissions', async t => {
-  const { catalog, create, requests, threadId } = fixture(t);
+test('CLI creation without a desktop selection preserves Codex defaults', async t => {
+  const { catalog, create, requests, threadId } = fixture(t, { selection: null, receipt: {} });
   const first = await create();
   await tick();
   assert.equal(catalog.getCreation(first.request_id).session_id, threadId);
@@ -86,6 +87,37 @@ test('CLI creation uses the trusted project ID and inherits Codex default permis
   assert.equal(requests('turn/start').length, 1);
   assert.deepEqual(requests('thread/unsubscribe'), [{ threadId }]);
 });
+
+test('CLI creation carries the desktop full access preference only on thread/start', async t => {
+  const { create, requests, threadId } = fixture(t);
+  await create();
+  await tick();
+  assert.equal((await create()).session_id, threadId);
+  assert.deepEqual(requests('thread/start'), [{
+    projectId: native.id, cwd, sandbox: 'danger-full-access', approvalPolicy: 'never',
+  }]);
+  assert.equal(requests('turn/start').length, 1);
+  assert.deepEqual(Object.keys(requests('turn/start')[0]).sort(), ['clientUserMessageId','input','threadId']);
+});
+
+for (const [label, receipt] of [
+  ['missing policy', {}],
+  ['restricted sandbox', { approvalPolicy: 'never', sandbox: { type: 'workspaceWrite' } }],
+  ['different approvals', { approvalPolicy: 'on-request', sandbox: { type: 'dangerFullAccess' } }],
+]) {
+  test('unconfirmed desktop permissions stop before initialization: ' + label, async t => {
+    const { create, requests, threadId } = fixture(t, { receipt });
+    await create();
+    await tick();
+    const result = await create();
+    assert.equal(result.state, 'failed');
+    assert.match(result.error, /未确认继承/);
+    assert.equal(result.session_id, null);
+    assert.equal(requests('thread/start').length, 1);
+    assert.equal(requests('turn/start').length, 0);
+    assert.deepEqual(requests('thread/unsubscribe'), [{ threadId }]);
+  });
+}
 
 for (const [reason, options] of [
   ['untrusted project', { trust: 'untrusted' }],

@@ -24,7 +24,7 @@ function temp(t) {
   t.after(()=>rmSync(root,{recursive:true,force:true,maxRetries:4}));
   return root;
 }
-test('host selector is insufficient without explicit user configuration and exact project trust',()=>{
+test('an explicit full access sandbox must originate from the user and match project trust',()=>{
   const cfg=settings();
   assert.deepEqual(projectPolicy(cwd,cfg,'full-access'),{approvalPolicy:'never'});
   for(const sel of [null,'custom','default']) assert.equal(projectPolicy(cwd,cfg,sel),null);
@@ -43,6 +43,35 @@ test('host selector is insufficient without explicit user configuration and exac
   delete absent.layers[0].config.sandbox_mode;
   assert.equal(projectPolicy(cwd,absent,'full-access'),null);
 });
+test('desktop-only full access requires exact trust and no conflicting permission source',()=>{
+  const cfg=settings();
+  delete cfg.config.sandbox_mode;
+  delete cfg.layers[0].config.sandbox_mode;
+  delete cfg.origins.sandbox_mode;
+  const forCli=(input,mode='full-access')=>projectPolicy(cwd,input,mode,{ allowDefaults:true });
+  const expected={sandbox:'danger-full-access',approvalPolicy:'never'};
+  assert.deepEqual(forCli(cfg),expected);
+  assert.deepEqual(projectPolicy(cwd,cfg,'full-access'),expected);
+  for(const selection of [null,'custom','default','auto-review']) assert.deepEqual(forCli(cfg,selection),{});
+  for(const layer of ['effective','user']){
+    const copy=structuredClone(cfg);
+    const source=layer==='effective'?copy.config:copy.layers[0].config;
+    source.projects[cwd].trust_level='untrusted';
+    assert.equal(forCli(copy),null);
+  }
+  for(const [key,value] of Object.entries({approval_policy:'on-request',approvals_reviewer:'auto_review',
+    sandbox_mode:'read-only',default_permissions:':workspace',permissions:{},profile:'local',sandbox_workspace_write:{}})){
+    const copy=structuredClone(cfg);
+    copy.config[key]=value;
+    assert.deepEqual(forCli(copy),{},key);
+  }
+  const managed=structuredClone(cfg);
+  managed.origins.approval_policy={name:{type:'system'}};
+  assert.deepEqual(forCli(managed),{});
+  const restricted=structuredClone(cfg);
+  restricted.layers.push({name:{type:'project'},config:{sandbox_mode:'workspace-write'}});
+  assert.deepEqual(forCli(restricted),{});
+});
 test('desktop preferences are read-only and multiple owners cannot imply a permission', t=>{
   const home=temp(t);
   assert.equal(desktopSelection(home),null);
@@ -52,6 +81,11 @@ test('desktop preferences are read-only and multiple owners cannot imply a permi
     const add=scope=>db.prepare('INSERT INTO settings VALUES(?,?,?)').run(scope,
       'permission-selection-by-host-id:local', JSON.stringify({kind:'agent-mode',agentMode:'full-access'}));
     add('electron-owner-atoms:one');
+    assert.equal(desktopSelection(home),'full-access');
+    db.prepare('INSERT INTO settings VALUES(?,?,?)').run('electron-owner-atoms:one',
+      'agent-mode-by-host-id', JSON.stringify({local:'default'}));
+    assert.equal(desktopSelection(home),null);
+    db.prepare('UPDATE settings SET value=? WHERE key=?').run(JSON.stringify({local:'full-access'}),'agent-mode-by-host-id');
     assert.equal(desktopSelection(home),'full-access');
     add('electron-owner-atoms:two');
     assert.equal(desktopSelection(home),null);
