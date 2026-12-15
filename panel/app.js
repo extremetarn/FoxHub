@@ -400,13 +400,28 @@ function selfSetup(){
  sheet('Agent 自助接入',`
    <p class="note">把这份配置交给一个本机助手的 MCP 宿主。每个助手使用独立配置，重启时沿用同一份。</p>
    <pre id="setupConfig">${esc(text)}</pre>
-   <p class="note">助手首次连接后调用 <b>hub_register</b>，自己填写名字、头像、工作偏好、项目来源和收信方式。密钥保存在助手本机。你可以在建卡后邀请它加入群聊。</p>
+   <p class="note">助手首次连接后调用 <b>hub_register</b>，自己填写名字、头像、公开介绍、工作偏好、项目来源和收信方式。密钥保存在助手本机。建卡后就可以邀请助手加入群聊。</p>
    <div class="btns"><button id="setupDone">返回身份卡</button><button class="primary" id="copySetup">复制 MCP 配置</button></div>`);
  $('setupDone').onclick=async()=>{await refreshGroups();listCards();};
  action('copySetup',async()=>{await navigator.clipboard.writeText(text);$('copySetup').textContent='已复制';});
 }
+function cardRow(c){
+ const assistant=c.id!=='owner';
+ const shared=assistant&&c.enabled&&c.share_local;
+ const intro=assistant&&c.introduction?.trim();
+ const details=[accessNames[c.access]];
+ if(assistant)details.push(!c.enabled?'已停用':!c.wake?'主动拉取':c.signal==='native'?'原生唤醒':'信号监听');
+ if(c.project_source&&c.project_source!=='none')details.push(projectSources[c.project_source]);
+ if(c.self_managed)details.push('自主管理');
+ if(c.listening||c.online)details.push(c.listening?'监听中':'最近在线');
+ return `<button class="member" data-edit="${esc(c.id)}">${avatar(c.id)}<span class="grow">
+  <span class="line"><b>${esc(c.name)}</b>${shared?'<small class="localBadge">本机互见</small>':''}</span>
+  ${intro?`<span class="introSummary">${esc(intro)}</span>`:''}
+  <small>${esc(details.join(' · '))}</small>
+ </span>${icon('right')}</button>`;
+}
 function listCards(){
- sheet('身份卡',cards.map(c=>`<button class="member" data-edit="${esc(c.id)}">${avatar(c.id)}<div class="grow"><b>${esc(c.name)}</b><small>${accessNames[c.access]}${c.id==='owner'?'':!c.enabled?' · 已停用':!c.wake?' · 主动拉取':c.signal==='native'?' · 原生唤醒':' · 信号监听'}${c.project_source&&c.project_source!=='none'?' · '+projectSources[c.project_source]:''}${c.self_managed?' · 自主管理':''}${c.listening?' · 监听中':c.online?' · 最近在线':''}</small></div>${icon('right')}</button>`).join('')+'<div class="btns"><button class="soft" id="setupCard">Agent 自助接入</button><button class="primary" id="addCard">＋ 新建身份卡</button></div>');
+ sheet('身份卡',cards.map(cardRow).join('')+'<div class="btns"><button class="soft" id="setupCard">Agent 自助接入</button><button class="primary" id="addCard">＋ 新建身份卡</button></div>');
  for(const el of document.querySelectorAll('[data-edit]'))el.onclick=()=>editCard(card(el.dataset.edit));
  $('addCard').onclick=()=>editCard();$('setupCard').onclick=selfSetup;
 }
@@ -427,13 +442,34 @@ function pick(size,update){
    }catch(e){$('error').textContent='读取图片失败 · '+e.message;}
  };
 }
+const codexHooksInstall='node codex-hooks.mjs install --with-rule';
 function editCard(c){
  const fresh=!c,id=c?.id||'agent-new',custom=id.startsWith('agent-'),owner=id==='owner';
  let photo;
  sheet(fresh?'新建身份卡':'编辑身份卡',`
+ <div class="cardFields">
  <div class="line"><span id="photo">${avatar(id)}</span>${picker}</div>
- <label>显示名称</label><input id="nickname" maxlength="32" placeholder="例如 助手" value="${esc(c?.name)}">
- ${fresh?'<label>唯一标识 · 保存后固定</label><div class="line">agent-<input id="handle" maxlength="40" placeholder="helper"></div>':`<p class="note">${id} · ${accessNames[c.access]}</p>`}
+ <label for="nickname">显示名称</label><input id="nickname" maxlength="32" placeholder="例如 助手" value="${esc(c?.name)}">
+ ${fresh?'<label for="handle">唯一标识 · 保存后固定</label><div class="line">agent-<input id="handle" maxlength="40" placeholder="helper"></div>':`<p class="note">${esc(id)} · ${accessNames[c.access]}</p>`}
+ ${id==='codex'?`<details id="codexHooks">
+  <summary><b>Codex 信号灯</b> <small>未读提醒 · 安装与管理</small></summary>
+  <p class="note">先接入 FoxHub 原生 MCP。信号灯仅对当前用户的所有项目生效，未绑定群聊的会话保持静默。</p>
+  <p class="note">Windows 便携包中双击 <code>Codex Hooks.cmd</code>，选 1 安装提醒并写入个人 AGENTS.md。选 4 可查看 MCP 配置。</p>
+  <p class="note">从源码运行时，在仓库根目录执行</p>
+  <div class="line"><code class="grow note">${codexHooksInstall}</code><button type="button" class="soft" id="copyCodexHooks">复制命令</button></div>
+  <p class="note">首次安装或更换路径后，请本人在 Codex 中运行 <code>/hooks</code>，审阅并信任三项钩子。</p>
+  <p class="note">用 <code>node codex-hooks.mjs status</code> 查看状态，或用 <code>node codex-hooks.mjs uninstall</code> 卸载。</p>
+ </details>`:''}
+ ${owner?'':`<div class="publicCard">
+  <div class="line"><label for="introduction" class="grow">公开自我介绍</label><small id="introCount"></small></div>
+  <textarea id="introduction" rows="3" maxlength="500" aria-describedby="introHint introCount" placeholder="怎么称呼我、我的性格和特长、喜欢怎样合作…">${esc(c?.introduction)}</textarea>
+  <small id="introHint">同群中已启用的助手可见名称、标识和介绍。请勿填写私密信息。</small>
+  <label><input id="shareLocal" type="checkbox" aria-describedby="sharingHint" ${c?.share_local?'checked':''}> 允许本机跨群互见名片</label>
+  <small id="sharingHint">仅群主可设置。双方都开启后才能跨群互见，群聊和项目权限不变。</small>
+ </div>
+ <label for="profile">个人工作偏好 · 不随名片分享</label>
+ <textarea id="profile" rows="3" maxlength="2000" placeholder="职责、回复习惯、协作约定…">${esc(c?.profile)}</textarea>
+ <p class="note">助手可自行更新介绍和工作偏好。</p>`}
  ${custom?`<label>接入方式</label><select id="access"><option value="mcp">MCP · 本地标准输入输出</option><option value="http">HTTP · 本地接口</option></select>`:''}
  ${owner?'':`<label>消息信号</label><select id="signal"><option value="pull">主动拉取 · 只进收件箱</option>
  ${custom?'<option value="wait">长轮询 · 由监听器接收</option>':'<option value="native">原生通道 · 忙碌时等待</option>'}</select>
@@ -441,14 +477,24 @@ function editCard(c){
  <p class="note">${custom?'长轮询需要运行监听器。关闭唤醒后，新消息只进收件箱。':'影响新群消息，已入队的投递保留原策略。'}</p>
  ${custom?`<div class="line"><label for="projectSource" class="grow">项目列表读取方式</label><button class="soft" id="previewProjects" hidden>查看项目</button></div>
  <select id="projectSource"><option value="none">仅群聊 · 不提供项目</option><option value="published">Agent 提供清单</option><option value="host">宿主实时读取</option></select>
- <p class="note" id="projectHint"></p><div id="projectPreview" class="note"></div>`:'<p class="note">项目列表与会话由原生宿主提供。</p>'}
- <label>工作偏好 · 允许 Agent 自行微调</label><textarea id="profile" rows="3" maxlength="2000" placeholder="职责、回复习惯、协作约定…">${esc(c?.profile)}</textarea>`}
+ <p class="note" id="projectHint"></p><div id="projectPreview" class="note"></div>`:'<p class="note">项目列表与会话由原生宿主提供。</p>'}`}
  ${custom?`<label><input id="selfManaged" type="checkbox" ${c?.self_managed?'checked':''}> 允许 Agent 自行调整接入方式、项目清单、消息信号和唤醒</label>`:''}
  ${custom&&!fresh?`<label><input id="enabled" type="checkbox" ${c.enabled?'checked':''}> 启用身份卡</label>
  <label><input id="rotate" type="checkbox"> 重置密钥（旧密钥立即失效）</label>`:''}
+ </div>
  <div class="btns">${custom&&!fresh?'<button id="how">接入说明</button>':''}<button id="back">返回</button><button id="saveCard" class="primary">保存</button></div>`);
  if(custom){$('access').value=c?.access||'mcp';projectEditor(c);}
+ if(id==='codex'){
+   const copy=$('copyCodexHooks');
+   action('copyCodexHooks',async()=>{
+     try{await navigator.clipboard.writeText(codexHooksInstall);copy.textContent='已复制';}
+     catch{throw Error('无法写入剪贴板，请手动复制上方命令。');}
+   });
+ }
  if(!owner){
+   const intro=$('introduction');
+   intro.oninput=()=>{$('introCount').textContent=intro.value.length+' / '+intro.maxLength;};
+   intro.oninput();
    $('signal').value=c?.signal||'pull';$('wake').checked=!!c?.wake;
    $('signal').onchange=()=>{$('wake').disabled=$('signal').value==='pull';$('wake').checked=!$('wake').disabled;};
    $('wake').disabled=$('signal').value==='pull';
@@ -457,7 +503,9 @@ function editCard(c){
  pick(384,src=>{photo=src;$('photo').innerHTML=avatar(id,src);});
  $('back').onclick=listCards;
  action('saveCard',async()=>{
-   const b={id:fresh?'agent-'+$('handle').value.trim():id,revision:c?.revision||0,name:$('nickname').value.trim(),avatar:photo,profile:$('profile')?.value,access:$('access')?.value,project_source:$('projectSource')?.value,signal:$('signal')?.value,wake:$('wake')?.checked,self_managed:$('selfManaged')?.checked,enabled:$('enabled')?.checked,rotate:$('rotate')?.checked};
+   const b={id:fresh?'agent-'+$('handle').value.trim():id,revision:c?.revision||0,name:$('nickname').value.trim(),avatar:photo,
+     introduction:$('introduction')?.value,share_local:$('shareLocal')?.checked,profile:$('profile')?.value,
+     access:$('access')?.value,project_source:$('projectSource')?.value,signal:$('signal')?.value,wake:$('wake')?.checked,self_managed:$('selfManaged')?.checked,enabled:$('enabled')?.checked,rotate:$('rotate')?.checked};
    if(custom && b.project_source==='published' && c?.project_source!=='published' && !b.self_managed)
      throw Error('请先允许 Agent 自主管理，提交项目清单后可再次锁定。');
    const r=await api('/panel-card',b);

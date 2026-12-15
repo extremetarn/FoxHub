@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createAttachments } from './attachments.mjs';
 import { createCards } from './cards.mjs';
+import { provisionRule, readRule, sessionInstructions } from './read-rule.mjs';
+import { manageDirectory } from './colleague-tools.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import http from 'node:http';
@@ -199,7 +201,16 @@ function storeMessage(sender, body, fileIds, idempotencyKey, targetRole, targetI
 const routes = [];
 const route = (method, pattern, handler) => routes.push({ method, pattern, handler });
 
-const cards = createCards({db, fail, messageView, route, requireGroup, send:sendGroup, root:resolve(ROOT,'agent.mjs')});
+function requireRule(id) {
+  try { return provisionRule(STATE,id); }
+  catch { fail(503,'助手未能认领「亮灯即读」，请检查该身份的 AGENTS.md 及其写入权限后重试'); }
+}
+const cards = createCards({db, fail, messageView, route, requireGroup, send:sendGroup, root:resolve(ROOT,'agent.mjs'), requireRule});
+// Migrate existing cards, including built-ins. One damaged file must not
+// prevent the owner and other identities from connecting to fix the problem.
+for (const {id} of db.prepare("SELECT id FROM identities WHERE enabled=1 AND id!='owner'").all()) {
+  try { requireRule(id); } catch (error) { console.error(id, error.message); }
+}
 const summary = db.prepare(`SELECT g.*, m.seq AS latest, m.created_at AS last_time, substr(m.body,1,68) AS preview,
   coalesce(r.rev,0) AS receipts FROM groups g LEFT JOIN receipt_version r USING(group_id)
   LEFT JOIN messages m ON m.seq=(SELECT max(seq) FROM messages WHERE group_id=g.group_id)
@@ -286,6 +297,7 @@ function groupCreationResult(groupId, codexCreation, replayed = false) {
   return result;
 }
 async function createGroupRoute(role, m, q, body) {
+  const wizPrompt = gid => `[FoxHub] 群「${name}」(group_id=${gid}) 创建向导新建会话。尚未收到本群投递或定向未读提示时，不主动查收，安静等待。\n${sessionInstructions}`;
   let codexCreation;
   if (Object.keys(body).some(k => !['name', 'zcode_session', 'codex_thread', 'zcode_workspace', 'codex_workspace', 'zcode_project', 'codex_project_id', 'title', 'prompt', 'request_id','agents','omit','agent_projects'].includes(k))) fail(400, 'Unknown field');
   const ids = cards.checkIds(body.agents??[]);
@@ -306,7 +318,7 @@ async function createGroupRoute(role, m, q, body) {
           if (existing.zcode_binding === 'creating' && body.zcode_project) {
             const zcKeyR = 'group-create-zc-' + draftId;
             const priorOpR = db.prepare('SELECT op_id FROM extension_ops WHERE idem_key=?').get(zcKeyR);
-            const opPayload = { project: body.zcode_project, prompt: body.prompt || `[FoxHub] 群「${name}」(group_id=${existing.group_id}) 创建向导新建会话。本会话即将绑定该群：在收到经 FoxHub 投递的群消息前，请勿用任何 hub 工具主动读取消息或状态，安静等待即可。` };
+            const opPayload = { project: body.zcode_project, prompt: body.prompt ? sessionInstructions+'\n'+body.prompt : wizPrompt(existing.group_id) };
             const opId = priorOpR ? priorOpR.op_id : createOp('create_session', opPayload, zcKeyR);
             const outcome = await waitForOp(opId, 30000);
             const created = outcome.result ?? {};
@@ -322,7 +334,7 @@ async function createGroupRoute(role, m, q, body) {
             const catalog = await import('./codex-catalog.mjs');
             const cxKeyR = 'group-create-cx-' + draftId;
             let created = typeof catalog.lookupCreation === 'function' ? await catalog.lookupCreation(cxKeyR) : null;
-            if (!created) created = await catalog.createSession({ project_id: body.codex_project_id, prompt: `[FoxHub] 群「${name}」(group_id=${existing.group_id}) 创建向导新建会话。本会话即将绑定该群：在收到经 FoxHub 投递的群消息前，请勿用任何 hub 工具主动读取消息或状态，安静等待即可。`, title: body.title || name, idempotency_key: cxKeyR });
+            if (!created) created = await catalog.createSession({ project_id: body.codex_project_id, prompt: wizPrompt(existing.group_id), title: body.title || name, idempotency_key: cxKeyR });
             for (let i = 0; i < 16 && created && !created.session_id && (created.state === 'creating' || created.state === undefined); i++) {
               await new Promise(ok => setTimeout(ok, 1500));
               created = await catalog.getCreation(created.request_id ?? cxKeyR);
@@ -360,12 +372,12 @@ async function createGroupRoute(role, m, q, body) {
     }
     throw error;
   }
-  const wizPrompt = (gid) => `[FoxHub] 群「${name}」(group_id=${gid ?? 'pending'}) 创建向导新建会话。本会话即将绑定该群：在收到经 FoxHub 投递的群消息前，请勿用任何 hub 工具主动读取消息或状态，安静等待即可。`;
+
   if (body.zcode_project) {
     if (!extensionOnline()) fail(503, 'ZCode extension offline — cannot create a session for this group');
     const zcKey = 'group-create-zc-' + (draftId ?? name);
     const priorOp = db.prepare('SELECT op_id FROM extension_ops WHERE idem_key=?').get(zcKey);
-    const opPayload = { project: body.zcode_project, prompt: body.prompt || wizPrompt(groupId) };
+    const opPayload = { project: body.zcode_project, prompt: body.prompt ? sessionInstructions+'\n'+body.prompt : wizPrompt(groupId) };
     const opId = priorOp ? priorOp.op_id : createOp('create_session', opPayload, zcKey);
     const outcome = await waitForOp(opId, 30000);
     if (outcome.state === 'failed') fail(502, 'ZCode createSession failed: ' + String(outcome.error || '').slice(0, 160));
@@ -700,30 +712,50 @@ function boundGroupIds(role, scope) {
     ? "SELECT group_id FROM groups WHERE zcode_session=? AND archived=0 AND zcode_binding='ready'"
     : "SELECT group_id FROM groups WHERE codex_thread=? AND archived=0 AND codex_binding='ready'").all(scope).map(g => g.group_id);
 }
+function scopedDirectory(role,scope) {
+  if (!scope || role==='owner' || role==='owner-panel') fail(403,'请指定本人的群会话');
+  const gid=role.startsWith('agent-') ? cards.scopeOf(role,scope).group_id : boundGroupIds(role,scope)[0];
+  if (!gid) fail(403,'当前会话未绑定活跃群');
+  return cards.directory(role,gid);
+}
+route('GET', /^\/v1\/agent\/colleagues$/, (role, _m, q) => scopedDirectory(role,q.get('scope_session')));
+route('POST', /^\/v1\/agent\/colleagues$/, (role,_m,_q,body) => {
+  if (Object.keys(body).some(k=>!['scope_session','action','revision'].includes(k))) fail(400,'无效的名册字段');
+  const directory=scopedDirectory(role,body.scope_session);
+  return manageDirectory(requireRule(role),directory,body.action,body.revision);
+});
 function scopedUnreadCount(role, scope) {
   const filter = scopeClause(role, scope);
   const direct = db.prepare(`SELECT count(*) AS n FROM messages WHERE sender!=? AND instr(','||acked_by||',',','||?||',')=0 AND group_id IS NULL AND ${filter.sql}`).get(role, role, ...filter.params).n;
   const gids = boundGroupIds(role, scope);
-  let groupUnread = 0;
+  let groupUnread = 0, latest = null;
   for (const gid of gids) {
-    groupUnread += db.prepare(`SELECT count(*) AS n FROM messages m
+    const row = db.prepare(`SELECT count(*) AS n, max(m.seq) AS latest FROM messages m
       JOIN deliveries d ON d.message_seq=m.seq AND d.role=? AND d.native_target=? AND d.state!='cancelled'
       WHERE m.group_id=? AND m.sender!=? AND instr(','||m.acked_by||',',','||?||',')=0`)
-      .get(role, scope, gid, role, role).n;
+      .get(role, scope, gid, role, role);
+    groupUnread += row.n;
+    if (row.latest!==null) latest=Math.max(latest ?? 0,row.latest);
   }
-  return { direct, groupUnread, total: direct + groupUnread };
+  return { direct, groupUnread, latest, total: direct + groupUnread };
 }
 route('GET', /^\/v1\/status$/, (role, m, q) => {
   const scope = q.get('scope_session') ?? undefined;
   if (!scope && role !== 'owner' && role !== 'owner-panel') fail(403, 'scope_session is required for agent status (no global fallback)');
   const unread = scopedUnreadCount(role, scope);
+  if (q.get('signal')==='1') return {
+    participant:role,scope_session:scope??null,unread_group:unread.groupUnread,unread_latest_seq:unread.latest
+  };
+  const directories=scope && role!=='owner' && role!=='owner-panel'
+    ? boundGroupIds(role,scope).map(gid=>cards.directory(role,gid)) : [];
   return {
-    participant: role, peers: scope ? boundGroupIds(role,scope).flatMap(gid=>cards.members(requireGroup(gid)).map(m=>m.id)).filter(id=>id!==role) : [],
-    card:cards.get(role), version: VERSION,
+    participant: role, peers:directories.flatMap(d=>d.colleagues.filter(c=>c.in_group).map(c=>c.id)), directories,
+    card:cards.get(role), version: VERSION, read_rule:readRule,
     cdp: cdpHealthyCache,
     messages: scope ? unread.total : db.prepare('SELECT count(*) AS n FROM messages').get().n,
     unread_for_you: unread.total,
     unread_direct: unread.direct, unread_group: unread.groupUnread,
+    unread_latest_seq: unread.latest,
     scope_session: scope ?? null,
   };
 });
@@ -773,7 +805,10 @@ route('GET', /^\/v1\/codex\/delivery$/, async (role, m, q) => {
   return adapter.deliveryFor(role, { id: q.get('id'), after: q.get('after') });
 });
 const codexDispatcher = new CodexDispatcher({
-  db, profile:()=>cards.get('codex').profile, adapter: () => import('./codex-adapter.mjs'),
+  db, profile:()=>{
+    requireRule('codex');
+    return [sessionInstructions,cards.get('codex').profile].filter(Boolean).join('\n');
+  }, adapter: () => import('./codex-adapter.mjs'),
   log: text => appendFileSync(resolve(STATE, 'http.log'), now() + ' ' + text + '\n'),
 });
 
@@ -904,7 +939,7 @@ function nextExtensionTask() {
       : '';
     parts.push(`── [FoxHub·群「${row.group_name ?? row.group_id}」(group_id=${row.group_id})·${row.sender}] seq=${row.seq}：${row.body}${filesNote}`);
   }
-  const prompt = `${cards.get('zcode').profile || ''}\n${parts.join('\n\n')}\n（经原生扩展通道打包投递，正文与附件信息已全文冻结；接收会话 scope_session=${firstTarget}，逐条处理后 hub_ack，若 ack 受限可回复说明）`;
+  const prompt = `${sessionInstructions}\n${cards.get('zcode').profile || ''}\n${parts.join('\n\n')}\n（经原生扩展通道打包投递，正文与附件信息已全文冻结；接收会话 scope_session=${firstTarget}，逐条处理后 hub_ack，若 ack 受限可回复说明）`;
   db.prepare('INSERT OR IGNORE INTO extension_payloads VALUES(?,?)').run(batchId,prompt);
   const frozen=db.prepare('SELECT prompt FROM extension_payloads WHERE batch_id=?').get(batchId);
   return { type: 'send', request_id: batchId, session_id: firstTarget, prompt:frozen.prompt, attempt };
@@ -1082,7 +1117,9 @@ route('POST', /^\/v1\/codex\/checkpoint$/, (role, m, q, body) => {
   if (!group) fail(404, 'Thread is not bound to any active group');
   const pending = codexDispatcher.pendingCount(body.thread_id);
   codexDispatcher.schedule(body.thread_id);
-  return { scheduled: true, event, thread_id: body.thread_id, pending_count: pending };
+  const unread=scopedUnreadCount(role,body.thread_id).total;
+  return { scheduled: true, event, thread_id: body.thread_id, pending_count: pending, unread_for_you:unread,
+    ...(unread ? {read_rule:readRule} : {}) };
 });
 function scopeClause(role, scope) {
   if (!scope) return { sql: '(target_role IS NULL OR target_role=?)', params: [role] };
@@ -1107,7 +1144,8 @@ route('GET', /^\/v1\/messages$/, (role, m, q) => {
         )) ORDER BY msg.seq LIMIT ?`).all(after, role, role, ...filter.params, ...gids, role, scope ?? null, limit + 1)
     : db.prepare(`SELECT msg.* FROM messages msg WHERE msg.seq>? AND (${visible}) ORDER BY msg.seq LIMIT ?`).all(after, ...filter.params, ...gids, limit + 1);
   const hasMore = rows.length > limit;
-  return { messages: rows.slice(0, limit).map(messageView), next_cursor: rows.at(Math.min(limit, rows.length) - 1)?.seq ?? after, has_more: hasMore, scope_session: scope ?? null };
+  const directories=role==='owner'||role==='owner-panel' ? [] : gids.map(gid=>cards.directory(role,gid));
+  return { messages: rows.slice(0, limit).map(messageView), next_cursor: rows.at(Math.min(limit, rows.length) - 1)?.seq ?? after, has_more: hasMore, scope_session: scope ?? null, directories, read_rule:readRule };
 });
 route('POST', /^\/v1\/messages\/(\d+)\/ack$/, (role, m, q) => {
   const scope = q.get('scope_session');
@@ -1122,7 +1160,7 @@ route('POST', /^\/v1\/messages\/(\d+)\/ack$/, (role, m, q) => {
   }
   const acked = row.acked_by ? row.acked_by.split(',') : [];
   if (!acked.includes(role)) db.prepare('UPDATE messages SET acked_by=? WHERE seq=?').run([...acked, role].join(','), row.seq);
-  return { message: messageView(db.prepare('SELECT * FROM messages WHERE seq=?').get(row.seq)) };
+  return cards.receipt({ message: messageView(db.prepare('SELECT * FROM messages WHERE seq=?').get(row.seq)) },role,row.group_id);
 });
 route('GET', /^\/v1\/files\/([0-9a-f-]{36})$/, (role, m, q) => {
   const meta = db.prepare('SELECT * FROM files WHERE id=?').get(m[1]);
@@ -1179,8 +1217,9 @@ const server = http.createServer(async (req, res) => {
     }
     const role = registering ? 'registration' : authenticate(req);
     const path=url.pathname,owner=role==='owner-panel'||role==='owner';
+    if (!owner && !registering) requireRule(role);
     if(role.startsWith('agent-')){
-      if(!/^\/v1\/agent\/(me|send|ack|inbox|wait|project-task|project-result)$/.test(path) && path!=='/v1/files'){
+      if(!/^\/v1\/agent\/(me|colleagues|send|ack|inbox|wait|project-task|project-result)$/.test(path) && path!=='/v1/files'){
         const dl=path.match(/^\/v1\/files\/([0-9a-f-]{36})\/download$/);
         if(!dl||!cards.canReadFile(role,dl[1])) fail(403,'Not an agent resource');
       }

@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createProjects } from './projects.mjs';
+import { readRule } from './read-rule.mjs';
+import { claimedGroups, syncColleagues } from './colleague-memory.mjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const digest = data => createHash('sha256').update(data).digest('hex');
 const builtins = ['owner', 'zcode', 'codex'];
-const publicCols = 'id,name,access,signal,wake,profile,avatar,revision,enabled,self_managed,project_source';
+const publicCols = 'id,name,access,signal,wake,profile,avatar,revision,enabled,self_managed,project_source,introduction,share_local';
 const time = () => new Date().toISOString();
-export function createCards({db, fail, messageView, route, requireGroup, send, root}) {
+export function createCards({db, fail, messageView, route, requireGroup, send, root, requireRule}) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS identities(
       id TEXT PRIMARY KEY, name TEXT NOT NULL, access TEXT NOT NULL,
@@ -39,6 +41,13 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
   if (!db.prepare('PRAGMA table_info(identities)').all().some(c => c.name === 'project_source')) {
     db.exec("ALTER TABLE identities ADD COLUMN project_source TEXT NOT NULL DEFAULT 'none'");
   }
+  // Old profiles may include private instructions. Public introductions start empty.
+  if (!db.prepare('PRAGMA table_info(identities)').all().some(c => c.name === 'introduction')) {
+    db.exec("ALTER TABLE identities ADD COLUMN introduction TEXT NOT NULL DEFAULT ''");
+  }
+  if (!db.prepare('PRAGMA table_info(identities)').all().some(c => c.name === 'share_local')) {
+    db.exec('ALTER TABLE identities ADD COLUMN share_local INTEGER NOT NULL DEFAULT 0');
+  }
   db.exec("UPDATE identities SET project_source='native' WHERE access IN ('codex','zcode') AND project_source!='native'");
   const one = db.prepare(`SELECT ${publicCols} FROM identities WHERE id=?`);
   const get = id => one.get(id);
@@ -55,6 +64,32 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
     if(group.codex_binding==='ready' && group.codex_thread) list.push({id:'codex',target:group.codex_thread});
     return list.concat(db.prepare(`SELECT a.agent AS id,a.scope AS target FROM group_agents a
       LEFT JOIN project_bindings p USING(scope) WHERE a.group_id=? AND (p.state IS NULL OR p.state='ready') ORDER BY a.rowid`).all(group.group_id));
+  }
+  // Deliberately separate from plan(): an introduction never makes a recipient routable.
+  const publicCards = db.prepare(`SELECT id,name,introduction FROM identities
+    WHERE enabled=1 AND id NOT IN ('owner',?)
+      AND (id IN (SELECT value FROM json_each(?)) OR (share_local=1 AND ?=1))
+    ORDER BY id`);
+  function directory(self_id, group_id) {
+    const self=get(self_id);
+    const ids=members(requireGroup(group_id)).map(member=>member.id);
+    if (!self?.enabled || !ids.includes(self_id)) fail(403,'当前身份未加入此群');
+    const inGroup=new Set(ids);
+    const colleagues=publicCards.all(self_id,JSON.stringify(ids),self.share_local)
+      .map(card=>({...card,in_group:inGroup.has(card.id)}));
+    const revision=digest(JSON.stringify({self_id,group_id,colleagues}));
+    return {self_id,group_id,revision,colleagues};
+  }
+  function receipt(result,id,gid) {
+    if (!gid || id==='owner') return result;
+    try {
+      const file=requireRule(id);
+      if (claimedGroups({file,self_id:id}).includes(gid)) {
+        const {status}=syncColleagues({file,directory:directory(id,gid)});
+        if (status==='updated') result.directory_sync={status,group_id:gid};
+      }
+    } catch { result.directory_sync={status:'error',hint:'消息已确认，名册未能刷新'}; }
+    return result;
   }
   function plan(group, ids) {
     const targets = new Map(members(group).map(m=>[m.id,m.target]));
@@ -149,27 +184,33 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
     if(!prev && !/^agent-[a-z0-9][a-z0-9_-]{0,39}$/.test(id)) fail(400,'身份标识请使用小写英文、数字、短横线或下划线');
     if((prev?.revision??0)!==b.revision) fail(409,'身份标识冲突或卡片已更新，请重新打开');
     const name=clean(b.name,32), profile=clean(b.profile??'',2000);
+    const introduction='introduction' in b ? clean(b.introduction,500) : prev?.introduction ?? '';
+    if ('share_local' in b && ![true,false,0,1].includes(b.share_local)) fail(400,'本机互见开关无效');
+    const shareLocal=Number(b.share_local ?? prev?.share_local ?? 0);
+    if (id==='owner' && (introduction || shareLocal)) fail(400,'仅助手可以共享名片');
     if(!name||/[\r\n@]/.test(name)||db.prepare('SELECT id FROM identities WHERE name=? COLLATE NOCASE AND id!=?').get(name,id)) fail(400,'显示名称为空、重复或包含 @');
     const native=builtins.includes(id), access=native ? prev.access : b.access;
     const signal=id==='owner'?'panel':b.signal;
     if(!native&&!['http','mcp'].includes(access) || id!=='owner'&&![native?'native':'wait','pull'].includes(signal)) fail(400,'不支持的接入或信号方式');
     const wake=signal!=='pull'&&id!=='owner'&&b.wake===true;
     const token=!native&&(!prev||b.rotate===true)?randomBytes(32).toString('hex'):null;
-    db.prepare(`INSERT INTO identities(id,name,access,signal,wake,profile,avatar,token_hash,enabled)
-      VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,access=excluded.access,
+    db.prepare(`INSERT INTO identities(id,name,access,signal,wake,profile,avatar,token_hash,enabled,introduction,share_local)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,access=excluded.access,
       signal=excluded.signal,wake=excluded.wake,profile=excluded.profile,avatar=excluded.avatar,
+      introduction=excluded.introduction,share_local=excluded.share_local,
       token_hash=coalesce(excluded.token_hash,identities.token_hash),revision=revision+1,enabled=excluded.enabled`)
-      .run(id,name,access,signal,+wake,profile,image(b.avatar,prev?.avatar),token?digest(token):null,native||b.enabled!==false?1:0);
+      .run(id,name,access,signal,+wake,profile,image(b.avatar,prev?.avatar),token?digest(token):null,native||b.enabled!==false?1:0,introduction,shareLocal);
     if (!native && typeof b.self_managed === 'boolean') {
       db.prepare('UPDATE identities SET self_managed=? WHERE id=?').run(+b.self_managed, id);
     }
     if (!native) projects.configure(id,prev,b);
+    if (id!=='owner' && (native || b.enabled!==false)) requireRule(id);
     if (token || !wake || b.enabled===false) listeners.delete(id);
     prune();
-    return {card:get(id),token};
+    return {card:get(id),token,...(id==='owner' ? {} : {read_rule:readRule})};
   }
   route('POST',/^\/panel-card$/,(_r,_m,_q,b)=>transaction(()=>save(b)));
-  const personalFields = ['name', 'avatar', 'profile'];
+  const personalFields = ['name', 'avatar', 'profile', 'introduction'];
   const connectionFields = ['access', 'signal', 'wake', 'project_source', 'projects'];
   function checkCardInput(body, allowed) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) fail(400, '请提交身份卡 JSON 对象');
@@ -234,7 +275,8 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
     if (card?.project_source==='published') card.projects=projects.published(id);
     const project_setup=card?.self_managed && card.project_source==='none' ?
       'If you support projects, use hub_tune with revision, project_source and projects. Use published for shared projects, host for a live project adapter. Plain chat needs no setup.' : undefined;
-    return {card,project_setup,groups:bindings(id).map(g=>({...g,members:members(requireGroup(g.group_id)).map(m=>({id:m.id,name:get(m.id).name}))}))};
+    const groups=bindings(id).map(g=>({...g,members:members(requireGroup(g.group_id)).map(m=>({id:m.id,name:get(m.id).name}))}));
+    return {card,project_setup,groups,directories:groups.map(g=>directory(id,g.group_id)),read_rule:readRule};
   }
   route('GET',/^\/v1\/agent\/me$/,self);
   route('POST',/^\/v1\/agent\/me$/,(id,_m,_q,b)=>transaction(()=>{
@@ -267,7 +309,7 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
       db.prepare('UPDATE messages SET acked_by=? WHERE seq=?').run([...acked,id].join(','),b.seq);
       db.prepare("UPDATE deliveries SET state='acknowledged',updated_at=? WHERE message_seq=? AND role=?").run(time(),b.seq,id);
     });
-    return {acknowledged:b.seq};
+    return receipt({acknowledged:b.seq},id,g.group_id);
   });
   const inbox=db.prepare(`SELECT m.*,a.scope,p.project_id,p.name AS project_name,p.session_id,p.mode
     FROM group_agents a JOIN groups g USING(group_id) LEFT JOIN project_bindings p USING(scope)
@@ -298,7 +340,10 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
             const mark=db.prepare("UPDATE deliveries SET state='notified',updated_at=? WHERE message_seq=? AND role=? AND state='waiting'");
             for(const msg of messages) mark.run(time(),msg.seq,id);
           });
-          return {messages,has_more:rows.length>50,next_cursor:messages.at(-1)?.seq??after,profile:c.profile};
+          const gids=new Set(messages.map(msg=>msg.group_id));
+          if (scope && !wait && !messages.length) gids.add(scopeOf(id,scope).group_id);
+          return {messages,has_more:rows.length>50,next_cursor:messages.at(-1)?.seq??after,profile:c.profile,
+            directories:[...gids].map(gid=>directory(id,gid)),read_rule:readRule};
         }
         // Only a valid request that actually suspends counts as listening.
         if (!release) release=beginWait(id,scope);
@@ -312,5 +357,6 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
       JOIN json_each(m.file_ids) f WHERE a.agent=? AND g.archived=0 AND f.value=? LIMIT 1`).get(id,fid);
   }
   return {get,roleOf,members,panelMembers,checkIds,checkRetry,add,plan,overview,canReadFile,projectBindings:projects.bindings,
+    directory,scopeOf,receipt,
     picture: key=>db.prepare('SELECT * FROM hub_images WHERE hash=?').get(key)};
 }

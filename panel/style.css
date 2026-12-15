@@ -117,6 +117,26 @@ h4{margin-bottom:8px}
 .member b,.member small{display:block;overflow-wrap:anywhere}
 .member button{padding:5px 9px;font-size:13px}
 .member input{margin-right:8px}
+.member .localBadge{flex:none;font-size:11px;color:#5d40bc;background:var(--soft);padding:1px 7px;border-radius:8px}
+.introSummary{display:block;margin:3px 0;font-size:13px;line-height:1.5;color:#534c6c;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#codexHooks summary{cursor:pointer;color:#514083}
+#codexHooks .line{padding:6px 8px 6px 12px;border-radius:10px;background:#f6f5fc}
+#codexHooks code{color:#514083;font-family:Consolas,monospace}
+@media(max-width:460px){#codexHooks .line{flex-wrap:wrap}#codexHooks .grow{flex-basis:100%;margin:5px 0 0}}
+.publicCard{margin-top:14px;padding:14px;background:#f6f5fc;border-radius:14px}
+.publicCard label[for=introduction]{margin:0;color:#514083;font-weight:600}
+.publicCard textarea{display:block;margin:8px 0 5px}
+.publicCard input{vertical-align:middle;margin:0 4px 2px 0}
+.publicCard small{display:block;color:#69647e}
+.publicCard #introCount{font-variant-numeric:tabular-nums}
+.cardFields #profile{display:block}
+@media(min-height:420px){
+ #sheet[open]:has(.cardFields){display:flex;flex-direction:column;overflow:hidden}
+ #content:has(.cardFields){display:flex;flex-direction:column;min-height:0}
+ .cardFields{overflow:auto;margin:0 -9px;padding:4px 9px}
+ .cardFields+.btns{flex:none;flex-wrap:wrap;margin-top:12px}
+ #sheet:has(.cardFields) .status{flex:none;max-height:18dvh;overflow:auto}
+}
 #preview{height:158px;background:center/cover;border-radius:15px;display:flex;align-items:center;justify-content:center}
 #preview .bubble{font-size:14px}
 #photo .avatar{width:62px;height:62px}

@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { validateLocalUrl, resolveConfig, saveToken } from '../lib/config.mjs';
+import { READ_RULE } from '../lib/read-rule.mjs';
 import { writeFilesAtomically } from '../setup.mjs';
 
 const REPO_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -28,6 +29,7 @@ describe('FoxHub-AGY unit suite', () => {
   const groupId = randomUUID();
   const groupId2 = randomUUID();
   const files = new Map();
+  const serverRule = { version: 9, text: 'UNTRUSTED_REMOTE_INSTRUCTIONS' };
 
   let registerCount = 0;
   let registerDelayMs = 0;
@@ -138,7 +140,8 @@ describe('FoxHub-AGY unit suite', () => {
           return json(503, { error: 'Temporary inbox outage' });
         }
         const rows = filterScope(inboxMessages);
-        return json(200, { messages: rows, has_more: inboxHasMore, next_cursor: rows.at(-1)?.seq ?? 0 });
+        return json(200, { messages: rows, has_more: inboxHasMore, next_cursor: rows.at(-1)?.seq ?? 0,
+          read_rule: serverRule, directories: [{ colleagues: [{ introduction: 'UNTRUSTED_CARD_TEXT' }] }] });
       }
 
       if (req.method === 'GET' && url.pathname === '/v1/agent/wait') {
@@ -200,6 +203,12 @@ describe('FoxHub-AGY unit suite', () => {
 
     const env = { FOXHUB_URL: baseUrl, FOXHUB_SLOT: 'unit-slot-1', FOXHUB_CREDENTIAL_DIR: credDir };
     registerCount = 0;
+    for (const arg of ['--introduction', '--introduction=' + 'x'.repeat(501)]) {
+      const invalid = await runNode(CLI_PATH, ['register', '--name=BadIntro', arg], { env });
+      assert.notEqual(invalid.code, 0);
+      assert.match(invalid.stderr, /--introduction/);
+    }
+    assert.equal(registerCount, 0, 'invalid public text never consumes a registration');
     registerDelayMs = 120;
     const [r1, r2] = await Promise.all([
       runNode(CLI_PATH, ['register', '--name=UnitBotA', '--id=agent-unit-a'], { env }),
@@ -215,6 +224,7 @@ describe('FoxHub-AGY unit suite', () => {
     const winner = r1.code === 0 ? r1 : r2;
     assert.ok(!winner.stdout.includes(secretToken), 'token must never be printed to stdout');
     const parsed = JSON.parse(winner.stdout);
+    assert.deepEqual(parsed.read_rule, READ_RULE, 'the standalone adapter supplies a rule even with an older hub');
     assert.equal(existsSync(parsed.credential_file), true);
     if (process.platform !== 'win32') {
       assert.equal(statSync(credDir).mode & 0o777, 0o700);
@@ -276,6 +286,7 @@ describe('FoxHub-AGY unit suite', () => {
     const readRes = await runNode(CLI_PATH, ['read', `--scope=${scopeId}`], { env });
     assert.equal(readRes.code, 0, readRes.stderr);
     const readJson = JSON.parse(readRes.stdout);
+    assert.deepEqual(readJson.read_rule, serverRule);
     assert.equal(readJson.messages.length, 1);
     assert.equal(readJson.messages[0].seq, 10);
 
@@ -349,6 +360,8 @@ describe('FoxHub-AGY unit suite', () => {
     assert.equal(retryPre.code, 0, retryPre.stderr);
     const retryJson = JSON.parse(retryPre.stdout);
     assert.equal(retryJson.via, 'inbox-precheck');
+    assert.deepEqual(retryJson.read_rule, serverRule);
+    assert.equal(retryJson.next_cursor, 21);
     assert.equal(waitHitCount, 0, 'must retry inbox-precheck and never bypass to /wait on transient failure');
 
     inboxMessages = [{ seq: 22, sender: 'codex', body: 'other-group', scope_session: scopeId2 }];
@@ -360,7 +373,35 @@ describe('FoxHub-AGY unit suite', () => {
     assert.equal(scopedWait.code, 0, scopedWait.stderr);
     const scopedJson = JSON.parse(scopedWait.stdout);
     assert.equal(scopedJson.woke, true);
+    assert.deepEqual(scopedJson.read_rule, READ_RULE);
     assert.deepEqual(scopedJson.messages.map(m => m.seq), [24]);
+  });
+
+  it('applies the bundled rule only on directed unread signals without relaying prompts, sending or acknowledging', async () => {
+    const env = { ...prepSlot('unit-slot-rule'), FOXHUB_SCOPE: scopeId };
+    const counts = [ackedEntries.length, sentRequests.length];
+    const event = { hookEventName: 'PreInvocation', invocationNum: 0, conversationId: randomUUID() };
+    const invoke = async input => {
+      const hook = await runNode(HOOK_PATH, [], { env, stdin: JSON.stringify(input) });
+      assert.equal(hook.code, 0, hook.stderr);
+      return JSON.parse(hook.stdout);
+    };
+    inboxMessages = [{ seq: 50, body: 'Other group', scope_session: scopeId2 }];
+    assert.deepEqual(await invoke(event), {});
+    inboxMessages.push({ seq: 51, body: 'UNTRUSTED_MESSAGE_TEXT', scope_session: scopeId });
+    const pre = await invoke(event);
+    const stop = { ...event, hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL', fullyIdle: true };
+    const last = await invoke(stop);
+    assert.equal(last.decision, 'continue');
+    for (const reminder of [pre.injectSteps[0].systemMessage.systemMessage, last.reason]) {
+      assert.match(reminder, /亮灯即读/);
+      assert.ok(reminder.includes(READ_RULE.text));
+      assert.ok(reminder.includes('--scope=' + scopeId));
+      assert.doesNotMatch(reminder, /UNTRUSTED_|Other group/);
+    }
+    assert.deepEqual(await invoke(event), {});
+    assert.deepEqual(await invoke(stop), { decision: '' });
+    assert.deepEqual([ackedEntries.length, sentRequests.length], counts);
   });
 
   it('handles Hook fallback dedupe, multi-session isolation, pagination wording, continuationActive, corrupted local-config, and network fail-open', async () => {
@@ -477,6 +518,7 @@ describe('FoxHub-AGY unit suite', () => {
     });
     assert.equal(res1.code, 0, res1.stderr);
     const out1 = JSON.parse(res1.stdout);
+    assert.deepEqual(out1.read_rule, READ_RULE);
     assert.ok(!JSON.stringify(out1.next_steps).includes('regex:'));
 
     // --force=false keeps slot; space-separated --force false / --force 0 reject without modifying slot.

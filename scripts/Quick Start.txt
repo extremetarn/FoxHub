@@ -9,6 +9,9 @@ FoxHub · Windows x64
    助手调用 hub_register 建卡后，点 + 创建群聊并邀请它。模型由助手所在的宿主提供。
    ZCode 另需安装插件。即用包只附会话扩展，安装和更新请看
    https://github.com/extremetarn/FoxHub-ZCode 。同一扩展只启用一份。
+   内置 Codex 身份请先接入 hub\mcp.mjs codex，见 hub\docs\agents.md。
+   双击 Codex Hooks.cmd，选 1 为当前用户安装提醒和「亮灯即读」规则，再在 Codex
+   里用 /hooks 审阅并信任三项钩子。未绑定时静默。移动目录后重跑，选 3 可卸载提醒。
 4. 关闭窗口后，本地服务会继续运行。要完全退出，请先让助手完成工作，关闭所有
    FoxHub 窗口，再双击 Stop FoxHub.cmd。移动或升级前请完全退出，并备份数据。
 5. 默认数据目录为 %USERPROFILE%\.foxhub，助手凭据目录为 %USERPROFILE%\.foxhub-agents。
@@ -27,6 +30,10 @@ English
    and invite it to a group. Bring your own model or host.
    For ZCode, install the plugins from https://github.com/extremetarn/FoxHub-ZCode.
    This ZIP includes the session extension only. Enable it only once.
+   For native Codex, connect hub\mcp.mjs codex first (see hub\docs\agents.md). Open
+   Codex Hooks.cmd and choose 1 for user-wide reminders and the AGENTS.md rule. Review
+   and trust all three hooks in Codex with /hooks. Unbound sessions stay quiet.
+   Rerun after moving the folder. Option 3 removes reminders and keeps the rule.
 4. The server keeps running after the window closes. To exit fully, let active work finish,
    close all FoxHub windows, then open Stop FoxHub.cmd. Stop and back up before upgrading.
 5. Keep %USERPROFILE%\.foxhub and %USERPROFILE%\.foxhub-agents private. Only use FoxHub

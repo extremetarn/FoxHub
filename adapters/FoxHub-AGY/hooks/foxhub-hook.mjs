@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { resolve, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { resolveConfig, loadToken } from '../lib/config.mjs';
+import { READ_RULE } from '../lib/read-rule.mjs';
 
 function stateCandidates(artifactDir, stateKey) {
   const hash = createHash('sha256').update(stateKey).digest('hex').slice(0, 24);
@@ -101,7 +102,8 @@ async function main() {
 
   if (messages.length === 0) return pass();
 
-  const pageMaxSeq = messages[messages.length - 1]?.seq ?? 0;
+  const pageMaxSeq = messages.at(-1)?.seq;
+  if (!Number.isSafeInteger(pageMaxSeq) || pageMaxSeq < 1) return pass();
   const convId = String(input.conversationId || 'default');
   const scopeKey = boundScope || '*';
   const stateKey = `${cfg.base.origin}|${cfg.slot}|${convId}|${scopeKey}`;
@@ -119,16 +121,18 @@ async function main() {
   const summary = hasMore
     ? `至少 ${count} 条未读消息（当前页最大 seq=${pageMaxSeq}，仍有更多分页）`
     : `${count} 条未读消息（当前最新 seq=${pageMaxSeq}）`;
+  // Do not promote remote read_rule, messages, or public profiles to host instructions.
   const scopeGuide = boundScope
-    ? `请使用 --scope=${boundScope} 读取并确认已读`
-    : '当前按整卡检查，请按每条消息的 scope_session 分别读取（read）并 ack 确认已读';
+    ? `本会话的 read 和 ack 均须指定 --scope=${/^[a-zA-Z0-9_-]+$/.test(boundScope) ? boundScope : '<FOXHUB_SCOPE>'}。`
+    : '当前按整卡提醒。用 read 查收，按各条消息的 scope_session 分组，用 ack <seq> --scope=<scope_session> 逐条确认。';
+  const reminder = `FoxHub 有${summary}。${READ_RULE.text}${scopeGuide}`;
 
   if (event === 'PreInvocation') {
     console.log(JSON.stringify({
       injectSteps: [
         {
           systemMessage: {
-            systemMessage: `FoxHub 群聊有${summary}。${scopeGuide}，并按需处理。`,
+            systemMessage: reminder,
           },
         },
       ],
@@ -136,7 +140,7 @@ async function main() {
   } else {
     console.log(JSON.stringify({
       decision: 'continue',
-      reason: `FoxHub 群聊收到${summary}，${scopeGuide}，并视情况回复或向用户汇报。`,
+      reason: reminder,
     }));
   }
 }

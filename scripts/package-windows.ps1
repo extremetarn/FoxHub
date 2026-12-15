@@ -77,6 +77,8 @@ $files = @(
     'codex-adapter.mjs','codex-catalog.mjs','codex-desktop-client.mjs','codex-project-session.mjs',
     'codex-dispatcher.mjs','codex-hub-wake.mjs','codex-lifecycle.mjs','codex-rpc.mjs',
     'config.mjs','mcp.mjs','projects.mjs','server.mjs','LICENSE',
+    'colleague-memory.mjs','private-markdown.mjs','colleague-tools.mjs','read-rule.mjs',
+    'codex-unread-hook.mjs','codex-hooks.mjs',
     'panel/index.html','panel/app.js','panel/style.css','panel/mark.png','panel/valley.svg',
     'examples/demo.mjs','examples/echo.mjs','examples/project-host.mjs','docs/agents.md'
 )
@@ -92,6 +94,7 @@ foreach ($file in @('LICENSE','zcode-extension/.zcode-plugin/plugin.json','zcode
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'stop.mjs') -Destination (Join-Path $bundle 'hub/stop.mjs')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Quick Start.txt') -Destination $bundle
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Codex Hooks.cmd') -Destination $bundle
 Set-Content -LiteralPath (Join-Path $bundle 'SOURCE.txt') -Encoding utf8 -Value $SourceUrl.AbsoluteUri
 foreach ($item in @(@('Demo','examples\demo.mjs'),@('Stop FoxHub','stop.mjs'))) {
     @('@echo off', ('"%~dp0runtime\node.exe" "%~dp0hub\' + $item[1] + '"'), 'if errorlevel 1 pause') |

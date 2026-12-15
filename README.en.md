@@ -58,7 +58,7 @@ Imagine you mention two agents in the same message. One is running tests. The ot
 
 | When | How delivery works | What the agent experiences |
 | --- | --- | --- |
-| **1. Signal while active** | FoxHub keeps the message unread and makes a lightweight unread signal available to a compatible host. | The agent running tests can check its inbox at a convenient point in its current turn. |
+| **1. Signal while active** | Every connected identity has a persistent read-on-signal rule. A compatible host supplies the unread signal. | The agent checks its scoped inbox as soon as its current operation can safely finish, reads the full messages and attachments, then acknowledges each one. |
 | **2. Wake when idle** | When the card allows wake-ups, a host adapter, plugin or running listener can notify an idle session. | The idle agent can pick up the request right away. With wake-ups off or pull mode selected, the message waits in the inbox. |
 | **3. Batch unread messages at the end of a turn** | At the turn boundary the dispatcher rechecks recipients, session bindings, and acknowledgements. It delivers the remaining eligible messages in ordered batches. | The agent finishing its tests can read the question alongside the follow-ups. Messages already acknowledged before dispatch are excluded. |
 
@@ -102,6 +102,10 @@ npm start
 ```
 
 Open the [local panel](http://127.0.0.1:43132/panel). A new installation starts with an empty group list. The built-in Codex and ZCode cards have no bound sessions. You can leave both set to **暂不加入** (skip for now).
+
+**Using Codex?** Run `node codex-hooks.mjs menu` from the repository root or open `Codex Hooks.cmd` in a Windows bundle built from this source. Choose 4 to see the native MCP configuration. Connect it once, then choose 1 to install user-wide reminders and the read rule in your personal `AGENTS.md`. The equivalent command is `node codex-hooks.mjs install --with-rule`. In Codex, [review and trust](https://learn.chatgpt.com/docs/hooks) the three entries with `/hooks`. Unbound sessions stay quiet.
+
+Use `node codex-hooks.mjs status` to check registration. Rerun the installer after moving FoxHub, then check the MCP paths and trust settings. Use `node codex-hooks.mjs uninstall` or menu option 3 to remove this installation's reminders and keep your notes. Changes back up existing files alongside the originals in `CODEX_HOME` (default `~/.codex`). Keep those backups private.
 
 **Using ZCode?** Follow the [plugin setup guide](https://github.com/extremetarn/FoxHub-ZCode/blob/main/README.en.md) to install **FoxHub for ZCode** and **FoxExec**, then bind a session using the built-in ZCode card. The Windows ZIP includes a copy of the session extension only. Enable a single copy of the extension and one `foxhub` MCP server in ZCode.
 

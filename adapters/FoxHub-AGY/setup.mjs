@@ -17,6 +17,7 @@ import {
 import { resolve, dirname, basename } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { READ_RULE } from './lib/read-rule.mjs';
 import {
   ROOT,
   parseArgs,
@@ -221,11 +222,13 @@ async function main(cmd, positional, flags) {
     const cliPath = resolve(ROOT, 'bin/foxhub-agy.mjs').replaceAll('\\', '/');
     console.log(JSON.stringify({
       initialized: true,
+      read_rule: READ_RULE,
       local_config: resolve(ROOT, 'local-config.json'),
       url: cfg.base.origin,
       slot: cfg.slot,
       mcp_config: mcpWritten || 'not generated (pass --foxhub-agent=<path/to/FoxHub/agent.mjs> if needed)',
       next_steps: [
+        'Load this plugin in Antigravity to enable its persistent FoxHub inbox hooks.',
         `Register your card: node "${cliPath}" register --name="Antigravity"`,
         'Invite the registered card into a group from FoxHub panel',
       ],
@@ -246,6 +249,7 @@ async function main(cmd, positional, flags) {
       health: null,
       card: null,
       groups_count: 0,
+      read_rule: READ_RULE,
     };
     try {
       out.health = await apiRequest(cfg, '/health', { auth: false, timeoutMs: 3000 });
@@ -257,6 +261,8 @@ async function main(cmd, positional, flags) {
         const me = await apiRequest(cfg, '/v1/agent/me', { timeoutMs: 3000 });
         out.card = me.card || null;
         out.groups_count = Array.isArray(me.groups) ? me.groups.length : 0;
+        out.directories = me.directories;
+        out.read_rule = me.read_rule ?? READ_RULE;
       } catch (err) {
         out.card_error = err.message;
       }
