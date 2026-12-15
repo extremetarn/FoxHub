@@ -8,6 +8,9 @@ const HUB_STATE = process.env.FOXHUB_STATE || resolve(homedir(), '.foxhub');
 const POLL_WAIT_S = 20;
 const RETRY_DELAY_MS = 4000;
 const OP_WAIT_MS = 30000;
+const RECEIPT_TIMEOUT_S = 8;
+const RECEIPT_TRIES = 4;
+const RECEIPT_DELAY_MS = 1000;
 
 let stopped = false;
 let loopPromise = null;
@@ -19,7 +22,7 @@ function connection() {
   return config;
 }
 
-function hubCall(method, path, body) {
+function hubCall(method, path, body, timeoutS = POLL_WAIT_S + 15) {
   return new Promise((ok, bad) => {
     let c;
     try { c = connection(); } catch (error) { return bad(error); }
@@ -31,15 +34,18 @@ function hubCall(method, path, body) {
         'content-type': 'application/json',
         ...(payload ? { 'content-length': Buffer.byteLength(payload) } : {}),
       },
-      timeout: (POLL_WAIT_S + 15) * 1000,
+      timeout: timeoutS * 1000,
     }, res => {
       const chunks = [];
+      res.on('error', bad);
       res.on('data', d => chunks.push(d));
       res.on('end', () => {
         const text = Buffer.concat(chunks).toString('utf8');
         let data = {};
         try { data = JSON.parse(text); } catch { /* empty body */ }
-        if (res.statusCode >= 400) return bad(new Error(`Hub ${path} -> ${res.statusCode}: ${String(data.error || '').slice(0, 120)}`));
+        if (res.statusCode >= 400) return bad(Object.assign(
+          new Error(`Hub ${path} -> ${res.statusCode}: ${String(data.error || '').slice(0, 120)}`),
+          { status: res.statusCode }));
         ok(data);
       });
     });
@@ -48,6 +54,26 @@ function hubCall(method, path, body) {
     if (payload) req.write(payload);
     req.end();
   });
+}
+
+// Host reasons are free text. Reduce one to a short code before it leaves this process.
+function reasonCode(value) {
+  return String(value ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60);
+}
+
+// Receipts are posted again when the hub cannot be reached: the attempt token lets the hub apply
+// one only once. A hub without the token rejects it as an unknown field; the receipt is then sent
+// in the shape such a hub accepts, which it guards by state alone.
+async function post(path, body, again = false) {
+  for (let tries = 0; ; tries++) {
+    try { return await hubCall('POST', path, body, RECEIPT_TIMEOUT_S); }
+    catch (error) {
+      if (error.status === 400 && (body.attempt !== undefined || body.reason !== undefined) && /Unknown field/.test(error.message)) {
+        body = Object.fromEntries(Object.entries(body).filter(([key]) => key !== 'attempt' && key !== 'reason'));
+      } else if (!again || error.status < 500 || tries >= RECEIPT_TRIES - 1) throw error;
+      else await new Promise(ok => setTimeout(ok, RECEIPT_DELAY_MS * 2 ** tries));
+    }
+  }
 }
 
 function entryFromList(list) {
@@ -96,39 +122,55 @@ async function targetBusy(ctx, sessionId, ref) {
 async function deliverSend(ctx, task) {
   const { entries, shape } = await listAllSessions(ctx);
   const { ref } = findSessionRef(entries, task.session_id);
+  // Every receipt names the attempt so the hub can tell it apart from an earlier or a late one.
+  const receipt = fields => ({ request_id: task.request_id, attempt: task.attempt, ...fields });
   if (!ref) {
-    await hubCall('POST', '/v1/extension/result', { request_id: task.request_id, stage: 'lookup', ok: false, error: 'session-not-listed', list_shape: shape });
+    await post('/v1/extension/result', receipt({ stage: 'lookup', ok: false, error: 'session-not-listed', list_shape: shape }), true);
     return;
   }
   const t0 = Date.now();
   const busyCheck = await targetBusy(ctx, task.session_id, ref);
   console.log(`[foxhub-bridge] pre-send ${task.request_id} session=${task.session_id} summary.status=${busyCheck.status} busy=${busyCheck.busy} elapsed=${Date.now() - t0}ms`);
   if (busyCheck.busy) {
-    await hubCall('POST', '/v1/extension/result', { request_id: task.request_id, stage: 'busy', ok: true, session_status_at_send: busyCheck.status });
+    await post('/v1/extension/result', receipt({ stage: 'busy', ok: true, session_status_at_send: busyCheck.status }), true);
     return;
   }
-  const pre = await hubCall('POST', '/v1/extension/preflight', { request_id: task.request_id, build: BUILD_ID });
+  const pre = await post('/v1/extension/preflight', { request_id: task.request_id, build: BUILD_ID, attempt: task.attempt });
   if (!pre.ok) {
-    await hubCall('POST', '/v1/extension/result', { request_id: task.request_id, stage: 'lookup', ok: false, error: pre.reason || 'preflight-rejected' });
+    await post('/v1/extension/result', receipt({ stage: 'lookup', ok: false, error: pre.reason || 'preflight-rejected' }), true);
     return;
   }
   const t1 = Date.now();
-  const sent = await ctx.sessions.sendToSession({ session: ref, prompt: task.prompt, requestId: task.request_id });
-  console.log(`[foxhub-bridge] sent ${task.request_id} admission=${sent?.admission} delivery=${sent?.delivery} executionId=${sent?.operation?.commandId ?? sent?.executionId ?? '-'} elapsed=${Date.now() - t1}ms`);
-  await hubCall('POST', '/v1/extension/result', {
-    request_id: task.request_id, stage: 'admission', ok: true,
-    admission: sent?.admission ?? null, delivery: sent?.delivery ?? null,
+  let sent;
+  try {
+    sent = await ctx.sessions.sendToSession({ session: ref, prompt: task.prompt, requestId: task.request_id });
+  } catch (error) {
+    // The host did not say whether it took the input. Report exactly that; never call it a rejection.
+    const reason = reasonCode([error?.code, error?.message].filter(Boolean).join(' ')) || 'send_failed';
+    console.log(`[foxhub-bridge] send threw ${task.request_id} reason=${reason} elapsed=${Date.now() - t1}ms`);
+    await post('/v1/extension/result', receipt({ stage: 'admission', ok: false, admission: 'unknown', delivery: 'unknown', reason }), true);
+    return;
+  }
+  const admission = sent?.admission ?? null;
+  const reason = reasonCode(sent?.reason);
+  console.log(`[foxhub-bridge] sent ${task.request_id} admission=${admission} delivery=${sent?.delivery} reason=${reason || '-'} executionId=${sent?.operation?.commandId ?? sent?.executionId ?? '-'} elapsed=${Date.now() - t1}ms`);
+  await post('/v1/extension/result', receipt({
+    stage: 'admission', ok: true, admission, delivery: sent?.delivery ?? null, reason: reason || undefined,
     operation: sent?.operation ?? null, session_status_at_send: busyCheck.status,
-  });
-  if (sent?.operation) {
+  }), true);
+  // Only accepted input has an operation to follow. A send the host did not accept put nothing in
+  // flight, and the hub retries that batch on its own schedule.
+  if (sent?.operation && admission === 'accepted') {
     void (async () => {
+      let outcome;
       try {
         const waited = await ctx.sessions.waitSessions({ operations: [sent.operation], mode: 'all', timeoutMs: OP_WAIT_MS });
-        await hubCall('POST', '/v1/extension/result', { request_id: task.request_id, stage: 'operation', ok: true, wait: waited ?? null });
+        outcome = { ok: true, wait: waited ?? null };
       } catch (error) {
-        await hubCall('POST', '/v1/extension/result', { request_id: task.request_id, stage: 'operation', ok: false, error: String(error?.message || error).slice(0, 200) });
+        outcome = { ok: false, error: reasonCode(error?.code) || 'wait_failed' };
       }
-    })();
+      await post('/v1/extension/result', receipt({ stage: 'operation', ...outcome }), true);
+    })().catch(error => console.warn('[foxhub-bridge] operation receipt unavailable', task.request_id, error.status ?? 'offline'));
   }
 }
 

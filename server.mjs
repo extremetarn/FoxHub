@@ -13,6 +13,14 @@ import { randomBytes, randomUUID, timingSafeEqual, createHash } from 'node:crypt
 import { STATE, PORT, VERSION, ROLES, ROOT } from './config.mjs';
 import { CodexDispatcher } from './codex-dispatcher.mjs';
 const EXT_RETRYABLE = `(d.error LIKE 'DEFER:%' OR d.error LIKE '%runtime is not ready%' OR d.error LIKE '%already running%' OR d.error LIKE '%timeout%' OR d.error = '' OR d.error IS NULL)`;
+// Waits before each automatic retry of a ZCode send the host explicitly rejected; the last one
+// repeats until a retry is accepted or rejectRetryAt() reaches a limit.
+const REJECT_RETRY_MS = [2000, 5000, 10000, 30000, 60000];
+const REJECT_MAX_ATTEMPTS = 200;
+const REJECT_WINDOW_MS = 24 * 60 * 60 * 1000;
+// Every claim of a batch gets a token. A receipt presents it to show which attempt it belongs to.
+const ATTEMPT_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const DELIVERY_COLS = 'role,state,provider_delivery_id,transport,error,retry_at,rej_attempts,first_rejected_at';
 
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
 mkdirSync(STATE, { recursive: true, mode: 0o700 });
@@ -65,7 +73,32 @@ try { db.exec('CREATE UNIQUE INDEX IF NOT EXISTS groups_create_req ON groups(cre
 try { db.exec('ALTER TABLE deliveries ADD COLUMN batch_id TEXT'); } catch { /* column exists */ }
 try { db.exec('ALTER TABLE deliveries ADD COLUMN rej_attempts INTEGER NOT NULL DEFAULT 0'); } catch { /* column exists */ }
 try { db.exec('ALTER TABLE deliveries ADD COLUMN first_rejected_at TEXT'); } catch { /* column exists */ }
+try { db.exec('ALTER TABLE deliveries ADD COLUMN retry_at TEXT'); } catch { /* column exists */ }
+try { db.exec('ALTER TABLE deliveries ADD COLUMN attempt TEXT'); } catch { /* column exists */ }
 const now = () => new Date().toISOString();
+// Host rejection reasons are free text. Keep a short lowercase code that is safe to store and show.
+function reasonCode(value) {
+  return String(value ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60);
+}
+// When the next retry of a rejected send is due, counted from the moment of that rejection, or
+// null once either limit rules out further retries.
+function rejectRetryAt(rejections, firstRejectedAt, at) {
+  if (rejections >= REJECT_MAX_ATTEMPTS || at - Date.parse(firstRejectedAt) >= REJECT_WINDOW_MS) return null;
+  return new Date(at + REJECT_RETRY_MS[Math.min(rejections, REJECT_RETRY_MS.length) - 1]).toISOString();
+}
+function rejectRetryPending(d, at = Date.now()) {
+  return !!d.retry_at && d.rej_attempts < REJECT_MAX_ATTEMPTS && at - Date.parse(d.first_rejected_at) < REJECT_WINDOW_MS;
+}
+// Delivery fields shown next to a message. retry is 'scheduled' while an automatic retry of a
+// rejected ZCode send is still due, 'stopped' once the limits rule it out, and null otherwise.
+function deliveryView({ retry_at, rej_attempts, first_rejected_at, ...d }) {
+  const retry = d.role === 'zcode' && d.state === 'rejected' ? (rejectRetryPending({ retry_at, rej_attempts, first_rejected_at }) ? 'scheduled' : 'stopped') : null;
+  return { ...d, retry };
+}
+// A rejected row without a retry time was written before the column existed: treat it as due
+// now, unless a limit has already passed.
+db.prepare("UPDATE deliveries SET retry_at=updated_at WHERE role='zcode' AND state='rejected' AND retry_at IS NULL AND rej_attempts < ? AND first_rejected_at > ?")
+  .run(REJECT_MAX_ATTEMPTS, new Date(Date.now() - REJECT_WINDOW_MS).toISOString());
 
 function authenticate(req) {
   const path = req.url.split('?')[0];
@@ -179,12 +212,12 @@ route('GET', /^\/panel-home$/,()=>({
     ...cards.panelMembers(g),agent_bindings:cards.projectBindings(g.group_id)}))
 }));
 route('GET', /^\/panel-receipts\/([a-f0-9-]{36})$/,(_r,m,q)=>{
-  const rows=db.prepare(`SELECT seq,acked_by,role,state,transport,error FROM messages LEFT JOIN deliveries ON message_seq=seq
+  const rows=db.prepare(`SELECT seq,acked_by,${DELIVERY_COLS} FROM messages LEFT JOIN deliveries ON message_seq=seq
     WHERE group_id=? AND seq>=? ORDER BY seq,role`).all(m[1],Number(q.get('from')));
   const map=new Map();
   for(const {seq,acked_by,...d} of rows) {
     if(!map.has(seq)) map.set(seq,{seq,acked_by:acked_by?acked_by.split(','):[],deliveries:[]});
-    if(d.role) map.get(seq).deliveries.push(d);
+    if(d.role) map.get(seq).deliveries.push(deliveryView(d));
   }
   return {items:[...map.values()]};
 });
@@ -381,7 +414,7 @@ route('POST', /^\/v1\/groups\/([0-9a-f-]{36})\/rebind$/, async (role, m, q, body
       : db.prepare("UPDATE groups SET codex_thread=?, codex_workspace=?, codex_binding='ready', revision=revision+1 WHERE group_id=? AND revision=?").run(target, body.workspace ?? null, row.group_id, row.revision);
     if (!bumped.changes) fail(409, `Revision mismatch — reload the group and retry`);
     if (side === 'zcode') {
-      db.prepare("UPDATE deliveries SET state='cancelled', error=COALESCE(error,'')||'rebind:superseded', updated_at=? WHERE role='zcode' AND native_target=? AND state IN ('inbox','pending','ext_pending','signal') AND message_seq IN (SELECT seq FROM messages WHERE group_id=?)")
+      db.prepare("UPDATE deliveries SET state='cancelled', error=COALESCE(error,'')||'rebind:superseded', updated_at=? WHERE role='zcode' AND native_target=? AND state IN ('inbox','pending','ext_pending','signal','rejected') AND message_seq IN (SELECT seq FROM messages WHERE group_id=?)")
         .run(now(), row.zcode_session, row.group_id);
     } else {
       db.prepare("UPDATE deliveries SET state='cancelled', error=COALESCE(error,'')||'rebind:superseded', updated_at=? WHERE role='codex' AND native_target=? AND state IN ('inbox','pending','ext_pending','signal','queued') AND message_seq IN (SELECT seq FROM messages WHERE group_id=?)")
@@ -409,7 +442,7 @@ route('POST', /^\/v1\/groups\/([0-9a-f-]{36})\/unbind$/, (role, m, q, body) => {
       : db.prepare("UPDATE groups SET codex_thread=NULL, codex_workspace=NULL, codex_binding='absent', revision=revision+1 WHERE group_id=? AND revision=?").run(row.group_id, row.revision);
     if (!bumped.changes) fail(409, `Revision mismatch — reload the group and retry`);
     if (side === 'zcode') {
-      db.prepare("UPDATE deliveries SET state='cancelled', error=COALESCE(error,'')||'unbind:superseded', updated_at=? WHERE role='zcode' AND native_target=? AND state IN ('inbox','pending','ext_pending','signal') AND message_seq IN (SELECT seq FROM messages WHERE group_id=?)")
+      db.prepare("UPDATE deliveries SET state='cancelled', error=COALESCE(error,'')||'unbind:superseded', updated_at=? WHERE role='zcode' AND native_target=? AND state IN ('inbox','pending','ext_pending','signal','rejected') AND message_seq IN (SELECT seq FROM messages WHERE group_id=?)")
         .run(now(), row.zcode_session, row.group_id);
     } else {
       db.prepare("UPDATE deliveries SET state='cancelled', error=COALESCE(error,'')||'unbind:superseded', updated_at=? WHERE role='codex' AND native_target=? AND state IN ('inbox','pending','ext_pending','signal','queued') AND message_seq IN (SELECT seq FROM messages WHERE group_id=?)")
@@ -541,7 +574,7 @@ route('GET', /^\/v1\/groups\/([0-9a-f-]{36})\/messages$/, (role, m, q) => {
       WHERE msg.group_id = ? AND msg.seq > ? AND instr(','||msg.acked_by||',',','||?||',')=0
         AND d.state != 'cancelled'
       ORDER BY msg.seq LIMIT ?`).all(wantedRole, scope, group.group_id, after, wantedRole, limit + 1);
-    const items = rows.slice(0, limit).map(row => ({ ...messageView(row), deliveries: db.prepare('SELECT role,state,provider_delivery_id,transport,error FROM deliveries WHERE message_seq=?').all(row.seq) }));
+    const items = rows.slice(0, limit).map(row => ({ ...messageView(row), deliveries: db.prepare(`SELECT ${DELIVERY_COLS} FROM deliveries WHERE message_seq=?`).all(row.seq).map(deliveryView) }));
     return { messages: items, next_cursor: items.at(-1)?.seq ?? after, has_more: rows.length > limit, unread_filtered: true };
   }
   const isMember = role === 'owner' || role === 'owner-panel' || (() => { try { requireGroupMember(group, role, scope); return true; } catch { return false; } })();
@@ -553,7 +586,7 @@ route('GET', /^\/v1\/groups\/([0-9a-f-]{36})\/messages$/, (role, m, q) => {
         WHERE d.role=? AND d.native_target=? AND d.state IN ${handedOutStates(role)} AND mm.group_id=?
       ) ORDER BY seq LIMIT ?`).all(group.group_id, after, role, scope, group.group_id, limit + 1);
     if (!rows.length) fail(403, 'This session is not a member and has no handed-out messages in this group');
-    const items = rows.slice(0, limit).map(row => ({ ...messageView(row), deliveries: db.prepare('SELECT role,state,provider_delivery_id,transport,error FROM deliveries WHERE message_seq=?').all(row.seq) }));
+    const items = rows.slice(0, limit).map(row => ({ ...messageView(row), deliveries: db.prepare(`SELECT ${DELIVERY_COLS} FROM deliveries WHERE message_seq=?`).all(row.seq).map(deliveryView) }));
     return { messages: items, next_cursor: items.at(-1)?.seq ?? after, has_more: rows.length > limit, legacy_scope: true };
   }
   const after = Number(q.get('after') || 0);
@@ -568,8 +601,8 @@ route('GET', /^\/v1\/groups\/([0-9a-f-]{36})\/messages$/, (role, m, q) => {
   if(reverse) page.reverse();
   const index=new Map(page.map(row=>[row.seq,{...messageView(row),deliveries:[]}]));
   if(page.length){
-    const data=db.prepare('SELECT message_seq,role,state,provider_delivery_id,transport,error FROM deliveries WHERE message_seq IN ('+page.map(()=>'?').join(',')+') ORDER BY message_seq,role').all(...index.keys());
-    for(const {message_seq,...d} of data) index.get(message_seq).deliveries.push(d);
+    const data=db.prepare(`SELECT message_seq,${DELIVERY_COLS} FROM deliveries WHERE message_seq IN (`+page.map(()=>'?').join(',')+') ORDER BY message_seq,role').all(...index.keys());
+    for(const {message_seq,...d} of data) index.get(message_seq).deliveries.push(deliveryView(d));
   }
   const items=[...index.values()];
   return { messages: items, next_cursor: items.at(-1)?.seq ?? after, has_more: hasMore };
@@ -799,16 +832,16 @@ function nextExtensionTask() {
        d.state = 'pending'
        OR (d.state = 'signal' AND d.updated_at < ?)
        OR (d.state = 'ext_pending' AND d.updated_at < ?)
-       OR (d.state = 'rejected' AND d.updated_at < ? AND d.first_rejected_at > ? AND d.rej_attempts < 200)
+       OR (d.state = 'rejected' AND d.retry_at IS NOT NULL AND d.retry_at <= ? AND d.first_rejected_at > ? AND d.rej_attempts < ${REJECT_MAX_ATTEMPTS})
        OR (d.state = 'failed' AND d.updated_at >= ? AND ${EXT_RETRYABLE})
      )
      ORDER BY d.updated_at ASC,d.message_seq LIMIT 10`
-  ).all(new Date(Date.now() - 20000).toISOString(), new Date(Date.now() - 90000).toISOString(), new Date(Date.now() - 60000).toISOString(), new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(), new Date(Date.now() - 10 * 60 * 1000).toISOString());
+  ).all(new Date(Date.now() - 20000).toISOString(), new Date(Date.now() - 90000).toISOString(), nowIso, new Date(Date.now() - REJECT_WINDOW_MS).toISOString(), new Date(Date.now() - 10 * 60 * 1000).toISOString());
   const grouped = new Map();
   for (const row of rows) {
     if (!row.target || !/^[A-Za-z0-9._-]+$/.test(row.target)) continue;
     if (String(row.acked_by || '').split(',').includes('zcode')) {
-      db.prepare("UPDATE deliveries SET state='cancelled', error='ack-precedes-delivery', updated_at=? WHERE message_seq=? AND role='zcode' AND state IN ('pending','signal','ext_pending','failed','unknown','rejected')")
+      db.prepare("UPDATE deliveries SET state='cancelled', error='ack-precedes-delivery', retry_at=NULL, attempt=NULL, updated_at=? WHERE message_seq=? AND role='zcode' AND state IN ('pending','signal','ext_pending','failed','unknown','rejected')")
         .run(nowIso, row.seq);
       continue;
     }
@@ -836,11 +869,12 @@ function nextExtensionTask() {
   const baseId=`foxhub-ext-batch-${candidateLo}-${candidateHi}`;
   const used=db.prepare('SELECT 1 FROM extension_payloads WHERE batch_id=?').get(baseId);
   const batchId=priorBatchId??(used?baseId+'-'+randomBytes(6).toString('hex'):baseId);
+  const attempt=randomBytes(9).toString('base64url');
   const claimStmt = db.prepare(
-    "UPDATE deliveries SET state='ext_pending', transport='extension-queue', error=NULL, batch_id=?, updated_at=? WHERE message_seq=? AND role='zcode' AND (state IN ('pending','signal','failed','unknown','rejected') OR (state='ext_pending' AND updated_at < ?))"
+    "UPDATE deliveries SET state='ext_pending', transport='extension-queue', error=NULL, retry_at=NULL, attempt=?, batch_id=?, updated_at=? WHERE message_seq=? AND role='zcode' AND (state IN ('pending','signal','failed','rejected') OR (state='ext_pending' AND updated_at < ?))"
   );
   for (const row of batch) {
-    if (claimStmt.run(batchId, nowIso, row.seq, new Date(Date.now() - 90000).toISOString()).changes) claimed.push(row);
+    if (claimStmt.run(attempt, batchId, nowIso, row.seq, new Date(Date.now() - 90000).toISOString()).changes) claimed.push(row);
   }
   if (!claimed.length) return null;
   const parts = [];
@@ -860,7 +894,7 @@ function nextExtensionTask() {
   const prompt = `${cards.get('zcode').profile || ''}\n${parts.join('\n\n')}\n（经原生扩展通道打包投递，正文与附件信息已全文冻结；接收会话 scope_session=${firstTarget}，逐条处理后 hub_ack，若 ack 受限可回复说明）`;
   db.prepare('INSERT OR IGNORE INTO extension_payloads VALUES(?,?)').run(batchId,prompt);
   const frozen=db.prepare('SELECT prompt FROM extension_payloads WHERE batch_id=?').get(batchId);
-  return { type: 'send', request_id: batchId, session_id: firstTarget, prompt:frozen.prompt };
+  return { type: 'send', request_id: batchId, session_id: firstTarget, prompt:frozen.prompt, attempt };
 }
 
 route('GET', /^\/v1\/extension\/next$/, async (role, m, q) => {
@@ -885,10 +919,11 @@ route('GET', /^\/v1\/extension\/next$/, async (role, m, q) => {
 
 route('POST', /^\/v1\/extension\/preflight$/, (role, m, q, body) => {
   if (role !== 'zcode') fail(403, 'Only the zcode extension may preflight');
-  if (Object.keys(body).some(k => !['request_id', 'build'].includes(k))) fail(400, 'Unknown field');
+  if (Object.keys(body).some(k => !['request_id', 'build', 'attempt'].includes(k))) fail(400, 'Unknown field');
   if (!parseDeliveryRequestId(body.request_id)) fail(400, 'Invalid request_id');
   if (body.build !== REQUIRED_EXTENSION_BUILD) fail(403, 'Stale extension build — refuse preflight');
-  const rows = db.prepare(`SELECT d.message_seq AS seq, d.state, d.native_target AS target, m.acked_by AS acked, m.group_id AS group_id,
+  if (body.attempt !== undefined && (typeof body.attempt !== 'string' || !ATTEMPT_ID.test(body.attempt))) fail(400, 'Invalid attempt');
+  const rows = db.prepare(`SELECT d.message_seq AS seq, d.state, d.attempt, d.native_target AS target, m.acked_by AS acked, m.group_id AS group_id,
       (SELECT archived FROM groups WHERE group_id = m.group_id) AS group_archived
       FROM deliveries d JOIN messages m ON m.seq=d.message_seq
       WHERE d.batch_id=? AND d.role='zcode'`).all(body.request_id);
@@ -897,6 +932,9 @@ route('POST', /^\/v1\/extension\/preflight$/, (role, m, q, body) => {
   if (targets.size > 1) return { ok: false, reason: 'batch-target-mismatch' };
   const liveRows = rows.filter(r => r.state === 'ext_pending');
   if (!liveRows.length) return { ok: false, reason: 'not-leased-or-cancelled' };
+  // A token that is not the one on the rows belongs to an earlier attempt. It must neither send
+  // nor release the batch, which another attempt now holds.
+  if (body.attempt !== undefined && liveRows.some(r => r.attempt !== body.attempt)) return { ok: false, reason: 'stale-attempt' };
   const reject = reason => {
     db.prepare("UPDATE deliveries SET state='pending', transport=NULL, error=NULL, batch_id=NULL, updated_at=? WHERE batch_id=? AND role='zcode' AND state='ext_pending'")
       .run(now(), body.request_id);
@@ -914,7 +952,8 @@ route('POST', /^\/v1\/extension\/preflight$/, (role, m, q, body) => {
 
 route('POST', /^\/v1\/extension\/result$/, (role, m, q, body) => {
   if (role !== 'zcode') fail(403, 'Only the zcode extension may report results');
-  if (Object.keys(body).some(k => !['request_id', 'op_id', 'stage', 'ok', 'error', 'admission', 'delivery', 'operation', 'wait', 'data', 'list_shape', 'session_status_at_send'].includes(k))) fail(400, 'Unknown field');
+  if (Object.keys(body).some(k => !['request_id', 'op_id', 'stage', 'ok', 'error', 'admission', 'delivery', 'operation', 'wait', 'data', 'list_shape', 'session_status_at_send', 'attempt', 'reason'].includes(k))) fail(400, 'Unknown field');
+  if (body.attempt !== undefined && (typeof body.attempt !== 'string' || !ATTEMPT_ID.test(body.attempt))) fail(400, 'Invalid attempt');
   if (body.op_id) {
     const row = db.prepare('SELECT * FROM extension_ops WHERE op_id=?').get(body.op_id);
     if (!row) fail(404, 'Unknown op');
@@ -927,36 +966,51 @@ route('POST', /^\/v1\/extension\/result$/, (role, m, q, body) => {
   if (!parseDeliveryRequestId(body.request_id)) fail(400, 'Invalid request_id');
   const exists = db.prepare("SELECT 1 FROM deliveries WHERE batch_id=? AND role='zcode' LIMIT 1").get(body.request_id);
   if (!exists) fail(404, 'Unknown delivery batch');
-  const receipt = `${now()} ext ${body.stage} ok=${body.ok} adm=${body.admission ?? '-'} dlv=${body.delivery ?? '-'} ${body.error ? 'err=' + String(body.error).slice(0, 100) : ''}`;
+  const receipt = `${now()} ext ${reasonCode(body.stage) || 'unknown'} ok=${body.ok} adm=${reasonCode(body.admission) || '-'} dlv=${reasonCode(body.delivery) || '-'}${body.attempt ? ' attempt=' + body.attempt : ''}${body.reason ? ' reason=' + reasonCode(body.reason) : ''} ${body.error ? 'err=' + String(body.error).replace(/[\r\n]+/g, ' ').slice(0, 100) : ''}`;
   appendFileSync(resolve(STATE, 'http.log'), receipt + '\n');
+  const t = now();
+  // A receipt that presents the attempt token only reaches rows of that attempt. One without a
+  // token comes from an extension that predates them and is guarded by state alone.
+  const own = body.attempt ? ' AND attempt=?' : '', ownArgs = body.attempt ? [body.attempt] : [];
   if (body.stage === 'lookup') {
-    db.prepare("UPDATE deliveries SET state='failed', transport='extension', error=?, updated_at=? WHERE batch_id=? AND role='zcode' AND state IN ('ext_pending','ext_sending')")
-      .run('EXT:' + String(body.error || 'lookup-failed').slice(0, 120), now(), body.request_id);
+    db.prepare(`UPDATE deliveries SET state='failed', transport='extension', error=?, retry_at=NULL, attempt=NULL, updated_at=? WHERE batch_id=? AND role='zcode' AND state IN ('ext_pending','ext_sending')${own}`)
+      .run('EXT:' + String(body.error || 'lookup-failed').slice(0, 120), t, body.request_id, ...ownArgs);
   } else if (body.stage === 'busy') {
-    db.prepare("UPDATE deliveries SET state='signal', transport='hub-signal', error=NULL, batch_id=NULL, updated_at=? WHERE batch_id=? AND role='zcode' AND state='ext_pending'")
-      .run(now(), body.request_id);
+    db.prepare(`UPDATE deliveries SET state='signal', transport='hub-signal', error=NULL, batch_id=NULL, retry_at=NULL, attempt=NULL, updated_at=? WHERE batch_id=? AND role='zcode' AND state='ext_pending'${own}`)
+      .run(t, body.request_id, ...ownArgs);
   } else if (body.stage === 'admission') {
-    const admitted = body.admission === 'accepted';
-    if (admitted) {
-      const upd = db.prepare("UPDATE deliveries SET state='sent', transport=?, error=NULL, rej_attempts=0, updated_at=? WHERE batch_id=? AND role='zcode' AND state IN ('ext_sending','unknown')")
-        .run('extension:' + String(body.delivery || 'unknown'), now(), body.request_id);
-      if (!upd.changes) appendFileSync(resolve(STATE, 'http.log'), `${now()} ext admission ignored for ${body.request_id} (rows not in ext_sending)\n`);
-    } else if (body.admission === 'rejected') {
-      const upd = db.prepare("UPDATE deliveries SET state='rejected', transport='extension:' || ?, error=?, rej_attempts=rej_attempts+1, first_rejected_at=COALESCE(first_rejected_at, ?), updated_at=? WHERE batch_id=? AND role='zcode' AND state='ext_sending'")
-        .run(String(body.delivery || 'unknown'), ('EXT:admission=rejected ' + String(body.error || '')).slice(0, 180), now(), now(), body.request_id);
-      if (!upd.changes) appendFileSync(resolve(STATE, 'http.log'), `${now()} ext rejection ignored for ${body.request_id} (rows not in ext_sending)\n`);
+    const transport = 'extension:' + (reasonCode(body.delivery) || 'unknown');
+    const reason = reasonCode(body.reason) || 'unspecified';
+    if (body.admission === 'accepted') {
+      const upd = db.prepare(`UPDATE deliveries SET state='sent', transport=?, error=NULL, rej_attempts=0, retry_at=NULL, updated_at=? WHERE batch_id=? AND role='zcode' AND state IN ('ext_sending','unknown')${own}`)
+        .run(transport, t, body.request_id, ...ownArgs);
+      if (!upd.changes) appendFileSync(resolve(STATE, 'http.log'), `${t} ext admission ignored for ${body.request_id} (rows not in ext_sending)\n`);
+    } else if (body.admission === 'rejected' && body.delivery === 'none') {
+      // The next retry is counted from this moment, and nothing else moves it. The rejected
+      // attempt gives up its token here, so its late receipts no longer match these rows.
+      const due = db.prepare(`SELECT message_seq, rej_attempts, first_rejected_at FROM deliveries WHERE batch_id=? AND role='zcode' AND state='ext_sending'${own}`)
+        .all(body.request_id, ...ownArgs);
+      const upd = db.prepare(`UPDATE deliveries SET state='rejected', transport=?, error=?, rej_attempts=rej_attempts+1, first_rejected_at=COALESCE(first_rejected_at, ?), retry_at=?, attempt=NULL, updated_at=? WHERE message_seq=? AND role='zcode' AND state='ext_sending'${own}`);
+      const rejectedAt = Date.now();
+      let changes = 0;
+      for (const row of due) changes += upd.run(transport, 'EXT:admission=rejected reason=' + reason, t, rejectRetryAt(row.rej_attempts + 1, row.first_rejected_at ?? t, rejectedAt), t, row.message_seq, ...ownArgs).changes;
+      if (!changes) appendFileSync(resolve(STATE, 'http.log'), `${t} ext rejection ignored for ${body.request_id} (rows not in ext_sending)\n`);
     } else {
-      const upd = db.prepare("UPDATE deliveries SET state='unknown', transport='extension:' || ?, error=?, updated_at=? WHERE batch_id=? AND role='zcode' AND state='ext_sending'")
-        .run(String(body.delivery || 'unknown'), ('EXT:admission=' + String(body.admission || 'unknown') + ' ' + String(body.error || '')).slice(0, 180), now(), body.request_id);
-      if (!upd.changes) appendFileSync(resolve(STATE, 'http.log'), `${now()} ext admission ignored for ${body.request_id} (rows not in ext_sending)\n`);
+      const upd = db.prepare(`UPDATE deliveries SET state='unknown', transport=?, error=?, retry_at=NULL, updated_at=? WHERE batch_id=? AND role='zcode' AND state='ext_sending'${own}`)
+        .run(transport, ('EXT:admission=' + (reasonCode(body.admission) || 'unknown') + ' reason=' + (reasonCode(body.reason ?? body.error) || 'unspecified')).slice(0, 180), t, body.request_id, ...ownArgs);
+      if (!upd.changes) appendFileSync(resolve(STATE, 'http.log'), `${t} ext admission ignored for ${body.request_id} (rows not in ext_sending)\n`);
     }
   } else if (body.stage === 'operation') {
     const text = JSON.stringify(body.wait ?? {}).slice(0, 200);
+    // Only the attempt whose input was accepted may revise that delivery. A receipt without a
+    // token cannot be tied to an attempt, so it leaves alone a delivery accepted after a rejection.
+    const revised = body.attempt ? 'attempt=?' : 'first_rejected_at IS NULL';
     if (/inputDiscardedOnRestart|interrupted|failed/i.test(text)) {
-      db.prepare("UPDATE deliveries SET state='failed', transport='extension', error=?, updated_at=? WHERE batch_id=? AND role='zcode' AND state='sent'")
-        .run('EXT:op ' + text.slice(0, 120), now(), body.request_id);
+      db.prepare(`UPDATE deliveries SET state='failed', transport='extension', error=?, retry_at=NULL, updated_at=? WHERE batch_id=? AND role='zcode' AND state='sent' AND ${revised}`)
+        .run('EXT:op ' + text.slice(0, 120), t, body.request_id, ...ownArgs);
     } else {
-      db.prepare("UPDATE deliveries SET updated_at=? WHERE batch_id=? AND role='zcode'").run(now(), body.request_id);
+      db.prepare(`UPDATE deliveries SET updated_at=? WHERE batch_id=? AND role='zcode' AND state='sent' AND ${revised}`)
+        .run(t, body.request_id, ...ownArgs);
     }
   } else fail(400, 'Unknown stage');
   return { recorded: true };

@@ -4,14 +4,16 @@ import { createHash, randomUUID } from 'node:crypto';
 import { STATE } from './config.mjs';
 import { resolve } from 'node:path';
 import { CodexDesktopClient } from './codex-desktop-client.mjs';
+import { CodexProjectSession } from './codex-project-session.mjs';
 
 const now = () => new Date().toISOString();
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
 const defaultPrompt = '请确认此项目会话已就绪，并等待后续消息。';
 
 export class CodexCatalog {
-  constructor({ state, desktop = new CodexDesktopClient(state) }) {
+  constructor({ state, desktop = new CodexDesktopClient(state), projectSession = new CodexProjectSession() }) {
     this.desktop = desktop;
+    this.projectSession = projectSession;
     this.ownerId = randomUUID();
     this.recoveries = new Map();
     this.db = new DatabaseSync(resolve(state, 'codex-project-creations.sqlite'));
@@ -21,7 +23,7 @@ export class CodexCatalog {
         content_hash TEXT NOT NULL, project_id TEXT NOT NULL, state TEXT NOT NULL,
         session_id TEXT, workspace TEXT NOT NULL, error TEXT,
         created_at TEXT NOT NULL, updated_at TEXT NOT NULL);`);
-    for (const column of ['creation_prompt TEXT', 'requested_title TEXT', 'owner_id TEXT', 'owner_expires_at INTEGER']) {
+    for (const column of ['creation_prompt TEXT', 'requested_title TEXT', 'owner_id TEXT', 'owner_expires_at INTEGER', 'pending_thread_id TEXT']) {
       const name = column.split(' ')[0];
       if (!this.db.prepare('PRAGMA table_info(creations)').all().some(field => field.name === name)) {
         try {
@@ -109,6 +111,12 @@ export class CodexCatalog {
     const seenCursors = new Set();
     let cursor;
     try {
+      if (row.pending_thread_id) {
+        if (await this.projectSession.confirmed(row.pending_thread_id, marker))
+          this.db.prepare("UPDATE creations SET state='created',session_id=pending_thread_id,error=NULL,updated_at=? WHERE request_id=? AND session_id IS NULL")
+            .run(now(), row.request_id);
+        return;
+      }
       do {
         const page = await this.desktop.invoke('list_threads', {
           mode: 'history', hostId: 'local', source: 'codex', limit: 50,
@@ -177,6 +185,16 @@ export class CodexCatalog {
 
   async performCreation(row, project, { prompt, title }) {
     try {
+      const local = await this.projectSession.create(project, {
+        prompt, title, requestId: row.request_id,
+        remember: threadId => this.db.prepare('UPDATE creations SET pending_thread_id=?,updated_at=? WHERE request_id=?')
+          .run(threadId, now(), row.request_id),
+      });
+      if (local) {
+        this.db.prepare("UPDATE creations SET state='created',session_id=?,error=?,updated_at=? WHERE request_id=?")
+          .run(local.threadId, local.warning, now(), row.request_id);
+        return;
+      }
       const result = await this.desktop.invoke('create_thread', {
         target: { type: 'project', projectId: project.project_id, environment: { type: 'local' } },
         prompt,

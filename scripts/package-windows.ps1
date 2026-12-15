@@ -74,7 +74,7 @@ Copy-Notice 'Microsoft.Web.WebView2' 'NOTICE.txt' 'WebView2-notices'
 # Only the application files below can enter the portable archive.
 $files = @(
     'attachments.mjs','codex-executable.mjs','adapter-validate.mjs','agent.mjs','cards.mjs','checkpoint-input.mjs',
-    'codex-adapter.mjs','codex-catalog.mjs','codex-desktop-client.mjs',
+    'codex-adapter.mjs','codex-catalog.mjs','codex-desktop-client.mjs','codex-project-session.mjs',
     'codex-dispatcher.mjs','codex-hub-wake.mjs','codex-lifecycle.mjs','codex-rpc.mjs',
     'config.mjs','mcp.mjs','projects.mjs','server.mjs','LICENSE',
     'panel/index.html','panel/app.js','panel/style.css','panel/mark.png','panel/valley.svg',

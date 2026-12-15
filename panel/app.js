@@ -173,10 +173,13 @@ function receipts(m){
  const rows=m.deliveries||[],seen=new Set(m.acked_by||[]);
  const extra=[...seen].filter(id=>!rows.some(d=>d.role===id)&&id!==m.sender).map(role=>({role}));
  return [...rows,...extra].map(d=>{
-   const ack=seen.has(d.role),inspection=d.error?.startsWith('Codex inspect '),bad=inspection||['failed','unknown','interrupted','rejected','needs_attention'].includes(d.state);
-   const state=inspection?'轮次核对异常':d.state==='pending'&&d.role==='zcode'&&!extension?'扩展离线，已排队':states[d.state]||d.state||'';
+   // retry is set by the hub for a ZCode send the host has not taken yet: 'scheduled' while the
+   // hub will send it again by itself, 'stopped' once the hub has given up.
+   const ack=seen.has(d.role),inspection=d.error?.startsWith('Codex inspect '),retrying=d.retry==='scheduled',stopped=d.retry==='stopped';
+   const bad=inspection||(!retrying&&(!ack||!stopped)&&['failed','unknown','interrupted','rejected','needs_attention'].includes(d.state));
+   const state=inspection?'轮次核对异常':retrying?'暂未接收 · 自动重试':stopped?'暂未接收 · 已停止重试':d.state==='pending'&&d.role==='zcode'&&!extension?'扩展离线，已排队':states[d.state]||d.state||'';
    const details=[state,d.transport,d.error].filter(Boolean).join(' · ');
-   return `<span class="receipt ${bad?'bad':ack?'ok':''}" title="${esc(details)}">${ack?icon('check'):''}${nameOf(d.role)} ${ack?'已读'+(bad?' · '+state:''):esc(state)}</span>`;
+   return `<span class="receipt ${bad?'bad':ack?'ok':''}" title="${esc(details)}">${ack?icon('check'):''}${nameOf(d.role)} ${ack?'已读'+(bad&&!stopped?' · '+state:''):esc(state)}</span>`;
  }).join('');
 }
 function routeLabel(m){

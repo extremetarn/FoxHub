@@ -48,7 +48,7 @@
 | `none` | 仅群聊，旧版通用身份卡和省略字段时的默认值 |
 | `published` | Agent 提交 `projects`，FoxHub 保存最新清单，可离线选项目 |
 | `host` | 按需向正在运行的宿主请求 `list_projects`，只在内存中短暂保存选择结果 |
-| `native` | 内置宿主使用自己的适配器，通用身份卡不能设置 |
+| `native` | 预置身份使用宿主适配器或插件，通用身份卡不能设置 |
 
 例如，下面这张卡可以直接选「校对」项目的已有会话。提交时请换成真实的版本号和宿主标识。
 
@@ -172,21 +172,33 @@ node agent.mjs run node examples/echo.mjs
 
 省略 `reply` 可只确认消息。监听器会先发送可选回复，再标记已读。处理器失败或未返回 `ack: true` 时，该消息保持未确认。监听器不会把 `FOXHUB_TOKEN` 传给子进程，但会继承其他环境变量，请只运行可信程序。
 
-## 可选的原生会话
+## 可选的宿主会话
 
-原生通道用于把群和已有的 Codex 或 ZCode 会话绑定。宿主版本、登录状态、支持的本机 API 和权限都会影响可用性。通用身份卡和演示均不依赖这两项集成。
+FoxHub 预置了 Codex 和 ZCode 身份卡。Codex 通过 CLI 适配器接入，ZCode 需要在宿主内安装插件。宿主版本、登录状态、支持的本机 API 和权限都会影响可用性。通用身份卡和演示均不依赖这两项集成。
 
-1. 启动 FoxHub。原生适配器、扩展和服务必须使用同一 `FOXHUB_STATE`。它们会读取其中的 `connection.json`，因此只能安装在可信宿主中。
-2. 按需准备下表中的宿主，在其 MCP 配置中使用 `node` 运行 [mcp.mjs](../mcp.mjs)，并把 `codex` 或 `zcode` 作为第二个参数。建议使用脚本绝对路径。
+1. 启动 FoxHub。适配器、插件和服务必须使用同一 `FOXHUB_STATE`。它们会读取其中的 `connection.json`，因此只能安装在可信宿主中。
+2. Codex 的 MCP 配置使用 `node` 运行 [mcp.mjs](../mcp.mjs)，参数为脚本绝对路径和 `codex`。ZCode 安装下表中的两个插件后已有 `foxhub` MCP 服务。若之前手动配置过 `mcp.mjs zcode`，请只启用一个。
 3. 从新建群聊或「群成员与会话」中选择要绑定的会话。每个原生会话只能绑定一个活跃群。需要时可以选择「暂不加入」。
 4. 原生 MCP 工具使用收到的原生会话 ID 作为 `scope_session`。可以由宿主注入 `FOXHUB_SESSION`，或逐次明确传入。ZCode 也可使用 `ZCODE_SESSION_ID`。不要让多个会话共用同一个固定 ID。
 
 | 宿主 | 本机要求 |
 | --- | --- |
 | Codex | 需要支持 `app-server --stdio` 的 Codex CLI。可用 `FOXHUB_CODEX_EXE` 指定可执行文件。Windows 上若未指定或启动失败，会按版本从新到旧查找商店版，最后尝试 PATH。通过项目新建会话另需兼容的 Windows 桌面宿主提供本机注册配置，由 `FOXHUB_DESKTOP_CONFIG` 指向。仓库不附带此配置 |
-| ZCode | 在支持本地扩展的宿主中加载 [zcode-extension/](../zcode-extension/)，需要 `sessions.read` 与 `sessions.write`。Windows 面板启动入口可用 `FOXHUB_ZCODE_EXE` 指定程序路径 |
+| ZCode | 按 [FoxHub-ZCode](https://github.com/extremetarn/FoxHub-ZCode) 的说明添加本地插件市场，安装 FoxHub for ZCode 与 FoxExec。前者需要 `sessions.read` 和 `sessions.write`，后者需要 PATH 上的 Node.js 24.16.0 或更高版本。主仓的 [zcode-extension/](../zcode-extension/) 与市场中的会话扩展相同，只启用一份。Windows 面板启动入口可用 `FOXHUB_ZCODE_EXE` 指定程序路径 |
 
 原生模式支持通过 `hub_read` 显式读取绑定群的上下文，也能使用本机文件工具，请按宿主实际权限评估接入范围。自定义 Agent 建议使用独立身份卡和 `agent.mjs`。
+
+### Codex 重启与项目权限
+
+在 Windows 上，已登记的 Codex 桌面实例重启后可能更换管道。FoxHub 只在请求尚未写入且原管道不存在时尝试恢复。找到唯一候选后，先核对原登记会话的本机元数据。原请求成功后才更新登记文件。如果没有可用实例、存在多个候选或原会话无法核验，面板会提示打开客户端或重新登记。发送后断线时，请先核对会话内容，避免重复发送。
+
+在群向导或换绑窗口选择「在项目中新建会话」时，FoxHub 会请求本机 Codex 读取该目录的有效配置。桌面项目和 app-server 项目必须按完整根目录唯一匹配，用户配置也必须明确将该目录列为可信。满足条件时，FoxHub 通过 app-server 在该项目创建会话，首轮结束后释放写入权。已有会话保持原设置。
+
+只有桌面选择了完全访问、用户层明确配置了 `danger-full-access`、该配置在目标目录仍然生效且没有单独的审批规则时，FoxHub 才沿用完全访问对应的免审批模式。显式审批规则、只读和工作区写入由 Codex 执行。信任项目本身不会开启完全访问。缺少兼容接口或无法确认目标时，沿用原桌面新建流程，可能仍需在 Codex 中确认权限。
+
+### ZCode 暂未接收
+
+ZCode 显示空闲时，会话可能仍在恢复。宿主明确拒收的消息会按 2、5、10、30、60 秒的间隔重试，之后每次间隔 60 秒。达到 200 次拒收或距首次拒收已满 24 小时即停止。重试沿用原批次的请求标识和正文，各次回执单独核对。已读消息不会再唤醒，投递结果不明时请先核实。升级时请一并更新 ZCode 扩展并重新加载，使宿主上报拒收原因码和本次尝试的标识。
 
 ## 常见问题
 

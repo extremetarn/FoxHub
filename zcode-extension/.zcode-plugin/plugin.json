@@ -1,6 +1,6 @@
 {
   "name": "foxhub-zcode",
-  "version": "0.3.1",
+  "version": "0.4.2",
   "description": "Connect FoxHub to native ZCode sessions.",
   "author": {
     "name": "FoxHub contributors"
