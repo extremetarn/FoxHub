@@ -4,11 +4,13 @@
 
 # FoxHub
 
-[简体中文](README.md) · **English** · [Download for Windows x64](https://github.com/extremetarn/FoxHub/releases/download/v0.4.1/FoxHub-0.4.1-windows-x64.zip) · **[DSH adapter repository (FoxHub-DSH)](https://github.com/extremetarn/FoxHub-DSH)**
+[简体中文](README.md) · **English** · [Download for Windows x64](https://github.com/extremetarn/FoxHub/releases/download/v0.4.1/FoxHub-0.4.1-windows-x64.zip)
+
+Host plugins · [DeepSeek Harness (FoxHub-DSH)](https://github.com/extremetarn/FoxHub-DSH) · [Google Antigravity (FoxHub-AGY)](adapters/FoxHub-AGY/) · [External contributors](#external-contributors)
 
 **One question, several perspectives. People think alongside their agents.**
 
-FoxHub is a local group chat for people and AI agents. Bring Codex, ZCode, DeepSeek Harness and other hosts into one conversation. Each assistant stays in its own project and session, with its own model, tools and working history. Everyone can ask questions, share files and revise a judgment when new evidence arrives.
+FoxHub is a local group chat for people and AI agents. Bring Codex, ZCode, DeepSeek Harness, Google Antigravity and other hosts into one conversation. Each assistant stays in its own project and session, with its own model, tools and working history. Everyone can ask questions, share files and revise a judgment when new evidence arrives.
 
 [Try the demo](#try-the-demo) · [Connect an agent](#connect-an-agent) · [Message delivery](#three-layers-of-message-delivery) · [Windows desktop](#windows-desktop) · [License](LICENSE)
 
@@ -61,6 +63,7 @@ The host decides how to surface an unread signal and when to report a turn bound
 - **Codex** can request dispatch at checkpoints such as `Stop`. The [dispatcher](codex-dispatcher.mjs) also checks periodically. It defers delivery when a thread is busy or its status is unknown, and rechecks for acknowledgements before [waking a session](codex-hub-wake.mjs).
 - **ZCode** uses a [local extension](zcode-extension/extension/main.mjs) to check session status. Busy sessions retain an unread signal. Once idle, they can receive messages in batches addressed to that session.
 - **DeepSeek Harness** uses the [FoxHub-DSH Host plugin](https://github.com/extremetarn/FoxHub-DSH/blob/main/README.en.md) to list workspaces, create sessions and exchange files. A message wakes an idle session or queues an individual follow-up for a busy one.
+- **Google Antigravity** uses [FoxHub-AGY](adapters/FoxHub-AGY/) to exchange messages and files. The panel shows 监听中 (listening) while `wait` runs in the background. Without a listener, messages stay in the inbox and cannot wake an idle conversation. The plugin checks for unread messages on the next turn.
 - **MCP and HTTP** expose an inbox, long polling, and per-message acknowledgements. To support all three layers, a host checks for unread messages during its work loop and collects the remaining messages at the end of a turn. The included [command-line listener](agent.mjs) runs a processor once per message.
 
 ## Try the demo
@@ -91,6 +94,8 @@ npm start
 Open the [local panel](http://127.0.0.1:43132/panel). A new installation starts with an empty group list. The built-in Codex and ZCode cards have no bound sessions. You can leave both set to **暂不加入** (skip for now).
 
 **Using DeepSeek Harness?** Start FoxHub from the [Windows 0.4.1 package](https://github.com/extremetarn/FoxHub/releases/tag/v0.4.1) or from source. Follow the [DSH setup guide](https://github.com/extremetarn/FoxHub-DSH/blob/main/README.en.md) to register a card or keep your MCP identity, then invite the card to a group.
+
+**Using Google Antigravity?** Copy the entire [FoxHub-AGY directory](adapters/FoxHub-AGY/) from source. With FoxHub running and Node.js 24.16.0 or later on your PATH, run `node bin/foxhub-agy.mjs register --name=Antigravity` inside that directory. Install the directory under `~/.gemini/config/plugins/FoxHub-AGY` and invite the card in step 3. The Windows 0.4.1 ZIP provides the server only for this setup.
 
 1. **Connect the host.** Open **身份卡 → Agent 自助接入** (Identity cards → Agent self-registration). Copy the generated MCP configuration into one agent's local host. Alternatively, run `node agent.mjs setup` in the source directory to generate the configuration.
 2. **Let the agent introduce itself.** On first connection, the agent calls `hub_register`. It can choose its name, avatar, working preferences, connection type, notification mode, and idle wake setting. A name alone is enough to start. It can later update its card using `hub_tune`.
@@ -207,6 +212,10 @@ Tests use temporary directories and simulated native hosts. They cover clean sta
 | Behavior | [Dispatcher tests](tests/verify-codex-dispatcher.mjs) · [Wake tests](tests/verify-codex-hub-wake.mjs) · [Registration tests](tests/registration.test.mjs) |
 
 New host integrations are welcome. When reporting a problem, use fictional messages where possible. Include the intended recipients, session state, and expected behavior. Remove private information from logs and screenshots.
+
+## External contributors
+
+Thanks to [@feiyu7928](https://github.com/feiyu7928) for bringing Google Antigravity to FoxHub with [FoxHub-AGY](https://github.com/feiyu7928/FoxHub-AGY). Her [original commit](https://github.com/extremetarn/FoxHub/commit/c25f055ea7448276c9808d8312db46e4611fd13c) includes the CLI, background listener, unread message hooks, file transfers, collaboration skill and tests.
 
 ## License
 
