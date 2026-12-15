@@ -81,7 +81,7 @@ export function createHub(host, { now = () => Date.now() } = {}) {
       const waitingFor = target?.waitingFor ?? null;
       if (status === 'busy' || status === 'unknown') return false;
       // R8: only "idle" or "waiting for the agent's own input" is wakeable.
-      if (status === 'waiting' && waitingFor && waitingFor !== 'input') return false;
+      if (status === 'waiting' && waitingFor !== 'input') return false;
     }
 
     const attempt = d.attempt;

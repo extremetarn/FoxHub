@@ -119,6 +119,8 @@ await test('R8 busy or waiting-for-a-human never wakes; waiting for input does',
   };
   eq(await mk({ status: 'busy' }), 'inbox');
   eq(await mk({ status: 'unknown' }), 'inbox');
+  eq(await mk({ status: 'waiting' }), 'inbox');
+  eq(await mk({ status: 'waiting', waitingFor: '' }), 'inbox');
   eq(await mk({ status: 'waiting', waitingFor: 'permission' }), 'inbox');
   eq(await mk({ status: 'waiting', waitingFor: 'sandbox' }), 'inbox');
   eq(await mk({ status: 'waiting', waitingFor: 'input' }), 'sent');

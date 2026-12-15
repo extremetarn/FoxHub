@@ -14,12 +14,8 @@ import { pathToFileURL } from 'node:url';
 import { randomBytes, randomUUID, timingSafeEqual, createHash } from 'node:crypto';
 import { STATE, PORT, VERSION, ROLES, ROOT } from './config.mjs';
 import { CodexDispatcher } from './codex-dispatcher.mjs';
+import { REJECT_RETRY_MS, REJECT_MAX_ATTEMPTS, REJECT_WINDOW_MS, rejectRetryAt, rejectRetryPending } from './retry.mjs';
 const EXT_RETRYABLE = `(d.error LIKE 'DEFER:%' OR d.error LIKE '%runtime is not ready%' OR d.error LIKE '%already running%' OR d.error LIKE '%timeout%' OR d.error = '' OR d.error IS NULL)`;
-// Waits before each automatic retry of a ZCode send the host explicitly rejected; the last one
-// repeats until a retry is accepted or rejectRetryAt() reaches a limit.
-const REJECT_RETRY_MS = [2000, 5000, 10000, 30000, 60000];
-const REJECT_MAX_ATTEMPTS = 200;
-const REJECT_WINDOW_MS = 24 * 60 * 60 * 1000;
 // Every claim of a batch gets a token. A receipt presents it to show which attempt it belongs to.
 const ATTEMPT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const DELIVERY_COLS = 'role,state,provider_delivery_id,transport,error,retry_at,rej_attempts,first_rejected_at';
@@ -81,15 +77,6 @@ const now = () => new Date().toISOString();
 // Host rejection reasons are free text. Keep a short lowercase code that is safe to store and show.
 function reasonCode(value) {
   return String(value ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60);
-}
-// When the next retry of a rejected send is due, counted from the moment of that rejection, or
-// null once either limit rules out further retries.
-function rejectRetryAt(rejections, firstRejectedAt, at) {
-  if (rejections >= REJECT_MAX_ATTEMPTS || at - Date.parse(firstRejectedAt) >= REJECT_WINDOW_MS) return null;
-  return new Date(at + REJECT_RETRY_MS[Math.min(rejections, REJECT_RETRY_MS.length) - 1]).toISOString();
-}
-function rejectRetryPending(d, at = Date.now()) {
-  return !!d.retry_at && d.rej_attempts < REJECT_MAX_ATTEMPTS && at - Date.parse(d.first_rejected_at) < REJECT_WINDOW_MS;
 }
 // Delivery fields shown next to a message. retry is 'scheduled' while an automatic retry of a
 // rejected ZCode send is still due, 'stopped' once the limits rule it out, and null otherwise.
@@ -1219,7 +1206,7 @@ const server = http.createServer(async (req, res) => {
     const path=url.pathname,owner=role==='owner-panel'||role==='owner';
     if (!owner && !registering) requireRule(role);
     if(role.startsWith('agent-')){
-      if(!/^\/v1\/agent\/(me|colleagues|send|ack|inbox|wait|project-task|project-result)$/.test(path) && path!=='/v1/files'){
+      if(!/^\/v1\/agent\/(me|colleagues|send|ack|inbox|wait|project-task|project-result|ready|result|inspect)$/.test(path) && path!=='/v1/files'){
         const dl=path.match(/^\/v1\/files\/([0-9a-f-]{36})\/download$/);
         if(!dl||!cards.canReadFile(role,dl[1])) fail(403,'Not an agent resource');
       }

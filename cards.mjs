@@ -2,12 +2,23 @@
 import { createProjects } from './projects.mjs';
 import { readRule } from './read-rule.mjs';
 import { claimedGroups, syncColleagues } from './colleague-memory.mjs';
+import { createHandoff } from './handoff.mjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const digest = data => createHash('sha256').update(data).digest('hex');
 const builtins = ['owner', 'zcode', 'codex'];
-const publicCols = 'id,name,access,signal,wake,profile,avatar,revision,enabled,self_managed,project_source,introduction,share_local';
+const publicCols = 'id,name,access,signal,wake,profile,avatar,revision,enabled,self_managed,project_source,introduction,share_local,capabilities';
+// What the adapter behind a card promises about its host. Each is true or a map of options, so a
+// card can declare part of one. Only the owner sets them; a card does not vouch for itself.
+const CAPABILITIES = ['send', 'read_state', 'inspect_delivery', 'list_sessions', 'create_session'];
+const isCapability = option => option === true || (option !== null && typeof option === 'object' && !Array.isArray(option));
+const capabilitiesOf = value => {
+  let parsed = value;
+  if (typeof parsed === 'string') { try { parsed = JSON.parse(parsed); } catch { return {}; } }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  return Object.fromEntries(Object.entries(parsed).filter(([name, option]) => CAPABILITIES.includes(name) && isCapability(option)));
+};
 const time = () => new Date().toISOString();
 export function createCards({db, fail, messageView, route, requireGroup, send, root, requireRule}) {
   db.exec(`
@@ -48,9 +59,13 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
   if (!db.prepare('PRAGMA table_info(identities)').all().some(c => c.name === 'share_local')) {
     db.exec('ALTER TABLE identities ADD COLUMN share_local INTEGER NOT NULL DEFAULT 0');
   }
+  if (!db.prepare('PRAGMA table_info(identities)').all().some(c => c.name === 'capabilities')) {
+    db.exec("ALTER TABLE identities ADD COLUMN capabilities TEXT NOT NULL DEFAULT '{}'");
+  }
   db.exec("UPDATE identities SET project_source='native' WHERE access IN ('codex','zcode') AND project_source!='native'");
   const one = db.prepare(`SELECT ${publicCols} FROM identities WHERE id=?`);
-  const get = id => one.get(id);
+  const decodeCard = row => row && { ...row, capabilities: capabilitiesOf(row.capabilities) };
+  const get = id => decodeCard(one.get(id));
   const roleOf = token => db.prepare('SELECT id FROM identities WHERE token_hash=? AND enabled=1').get(digest(token))?.id;
   const projects = createProjects({db, fail, route, get, roleOf, requireGroup});
   function transaction(fn) {
@@ -193,13 +208,17 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
     const signal=id==='owner'?'panel':b.signal;
     if(!native&&!['http','mcp'].includes(access) || id!=='owner'&&![native?'native':'wait','pull'].includes(signal)) fail(400,'不支持的接入或信号方式');
     const wake=signal!=='pull'&&id!=='owner'&&b.wake===true;
+    // Kept as the card is updated, so a later edit does not drop what the owner granted.
+    const capabilities=b.capabilities ?? prev?.capabilities ?? {};
+    if(typeof capabilities!=='object'||capabilities===null||Array.isArray(capabilities)
+      ||Object.entries(capabilities).some(([name,option])=>!CAPABILITIES.includes(name)||!isCapability(option))) fail(400,'不支持的能力声明');
     const token=!native&&(!prev||b.rotate===true)?randomBytes(32).toString('hex'):null;
-    db.prepare(`INSERT INTO identities(id,name,access,signal,wake,profile,avatar,token_hash,enabled,introduction,share_local)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,access=excluded.access,
+    db.prepare(`INSERT INTO identities(id,name,access,signal,wake,profile,avatar,token_hash,enabled,introduction,share_local,capabilities)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,access=excluded.access,
       signal=excluded.signal,wake=excluded.wake,profile=excluded.profile,avatar=excluded.avatar,
-      introduction=excluded.introduction,share_local=excluded.share_local,
+      introduction=excluded.introduction,share_local=excluded.share_local,capabilities=excluded.capabilities,
       token_hash=coalesce(excluded.token_hash,identities.token_hash),revision=revision+1,enabled=excluded.enabled`)
-      .run(id,name,access,signal,+wake,profile,image(b.avatar,prev?.avatar),token?digest(token):null,native||b.enabled!==false?1:0,introduction,shareLocal);
+      .run(id,name,access,signal,+wake,profile,image(b.avatar,prev?.avatar),token?digest(token):null,native||b.enabled!==false?1:0,introduction,shareLocal,JSON.stringify(capabilities));
     if (!native && typeof b.self_managed === 'boolean') {
       db.prepare('UPDATE identities SET self_managed=? WHERE id=?').run(+b.self_managed, id);
     }
@@ -260,7 +279,7 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
     }).map(x=>x.id)};
   }
   const overview=()=>({
-    cards:db.prepare(`SELECT ${publicCols} FROM identities ORDER BY rowid`).all().map(c=>({...c,listening:!!listeners.get(c.id)?.size,online:Date.now()-(lastSeen.get(c.id)||0)<45000})),
+    cards:db.prepare(`SELECT ${publicCols} FROM identities ORDER BY rowid`).all().map(c=>({...decodeCard(c),listening:!!listeners.get(c.id)?.size,online:Date.now()-(lastSeen.get(c.id)||0)<45000})),
     appearance:appearance(), connector:root
   });
   const projectView = row => row.project_id ? {project_id:row.project_id,name:row.project_name,
@@ -271,6 +290,7 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
     .map(g=>({group_id:g.group_id,scope:g.scope,name:g.name,project:projectView(g)}));
   function self(id) {
     lastSeen.set(id,Date.now());
+    handoff.settle(id,null);
     const card=get(id);
     if (card?.project_source==='published') card.projects=projects.published(id);
     const project_setup=card?.self_managed && card.project_source==='none' ?
@@ -294,12 +314,14 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
     if(!g) fail(403,'该接收身份未加入此群');
     return g;
   }
+  const handoff = createHandoff({db, fail, route, transaction, get, scopeOf});
   route('POST',/^\/v1\/agent\/send$/,(id,_m,_q,b)=>{
     const g=scopeOf(id,b.scope_session);
     return send(id,[null,g.group_id],null,b);
   });
   route('POST',/^\/v1\/agent\/ack$/,(id,_m,_q,b)=>{
     const g=scopeOf(id,b.scope_session);
+    handoff.settle(id,g.scope);
     if(!Number.isSafeInteger(b.seq)) fail(400,'无效序号');
     const row=db.prepare(`SELECT m.* FROM messages m JOIN deliveries d ON m.seq=d.message_seq
       WHERE seq=? AND group_id=? AND d.role=? AND d.native_target=?`).get(b.seq,g.group_id,id,g.scope);
@@ -311,11 +333,14 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
     });
     return receipt({acknowledged:b.seq},id,g.group_id);
   });
+  // A delivery handed over to the adapter and accepted reads back here like one the agent was
+  // notified of. What still waits for a ready signal is left out for a card that takes hand-offs.
   const inbox=db.prepare(`SELECT m.*,a.scope,p.project_id,p.name AS project_name,p.session_id,p.mode
     FROM group_agents a JOIN groups g USING(group_id) LEFT JOIN project_bindings p USING(scope)
     JOIN deliveries d ON d.role=a.agent AND d.native_target=a.scope JOIN messages m ON m.seq=d.message_seq AND m.group_id=g.group_id
     WHERE a.agent=? AND g.archived=0 AND (p.state IS NULL OR p.state='ready') AND (? IS NULL OR a.scope=?) AND m.seq>?
-      AND d.state IN ('waiting','notified','inbox') AND (?=0 OR d.state!='inbox')
+      AND d.state IN ('waiting','notified','inbox','sent') AND (?=0 OR d.state!='inbox')
+      AND (?=0 OR d.state NOT IN ('waiting','inbox'))
     ORDER BY m.seq LIMIT 51`);
   route('GET',/^\/v1\/agent\/(wait|inbox)$/,async(id,m,q,_b,_raw,req,res)=>{
     const wait=m[1]==='wait',scope=q.get('scope_session'),after=Number(q.get('after')||0);
@@ -333,7 +358,11 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
         const c=get(id);
         if(wait&&(!c.wake||c.signal!=='wait')) fail(409,'闲时唤醒未开启，可主动查询 inbox');
         lastSeen.set(id,Date.now());
-        const rows=inbox.all(id,scope,scope,after,+wait);
+        handoff.settle(id,scope);
+        // A card that takes hand-offs gets nothing before a ready signal, whichever signal mode
+        // it was created with; what was handed over it reads back.
+        const takesHandOffs=!!c.capabilities.send;
+        const rows=inbox.all(id,scope,scope,after,+wait,+takesHandOffs);
         if(!wait||rows.length||Date.now()>=end){
           const messages=rows.slice(0,50).map(row=>({...messageView(row),scope_session:row.scope,project:projectView(row)}));
           if(messages.length) transaction(()=>{

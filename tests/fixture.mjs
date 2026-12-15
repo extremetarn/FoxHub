@@ -16,8 +16,9 @@ export async function fixture(){
  export async function hubLookup(){return null}`);
  writeFileSync(join(dir,'codex-catalog.mjs'),`export const listProjects=()=>({projects:[]}),listSessions=()=>({sessions:[]})`);
  const child=spawn(process.execPath,[join(dir,'server.mjs')],{windowsHide:true,env:{...process.env,FOXHUB_STATE:dir,FOXHUB_PORT:'0'},stdio:['ignore','ignore','inherit']});
- child.once('exit',()=>rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:150}));
- process.on('exit',()=>child.kill());
+ const stop=()=>child.kill();
+ process.once('exit',stop);
+ child.once('exit',()=>{process.off('exit',stop);rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:150});});
  let con;for(let i=0;i<80&&!con;i++){await delay(70);try{con=JSON.parse(readFileSync(join(dir,'connection.json')))}catch{}}
  assert.ok(con);
  const {url,tokens}=con;
