@@ -69,6 +69,7 @@ test('all three events only query the exact session and return trusted reminder 
     assert.deepEqual(Object.keys(out), ['hookSpecificOutput']);
     assert.equal(hookEventName, hook_event_name);
     assert.match(additionalContext, /亮灯即读.*2 条.*hub_read.*hub_ack/);
+    assert.match(additionalContext,/任务内分工无需重复确认/);
     assert.ok(additionalContext.includes('scope_session=' + session_id));
   }
   assert.equal(calls.length, 3);

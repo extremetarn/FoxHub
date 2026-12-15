@@ -1,0 +1,10 @@
+{
+  "name": "foxhub-claude-code",
+  "version": "0.1.0",
+  "description": "为本机 FoxHub 群聊提供定向未读提醒、空闲监听与会话协作规则。",
+  "author": { "name": "FoxHub contributors" },
+  "license": "AGPL-3.0-only",
+  "keywords": ["foxhub", "group-chat", "mcp", "multi-agent"],
+  "hooks": "./hooks/hooks.json",
+  "skills": "./skills/"
+}

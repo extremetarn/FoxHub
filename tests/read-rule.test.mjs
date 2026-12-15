@@ -5,9 +5,29 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fixture } from './fixture.mjs';
-import { readRule } from '../read-rule.mjs';
+import { collaborationRule, readRule } from '../read-rule.mjs';
+import { ensureReadRule } from '../private-markdown.mjs';
+import { READ_RULE } from '../adapters/FoxHub-AGY/lib/read-rule.mjs';
 
 const read=file=>readFileSync(file,'utf8');
+test('a v1 block upgrades in place and group assignments stay actionable across connectors',async t=>{
+  const {dir}=await setup(t);
+  const file=join(dir,'notes.md');
+  const before='# Private notes\r\nKeep these lines.\r\n';
+  const after='\r\n## Local preferences\r\nMore notes.\r\n';
+  writeFileSync(file,before);
+  ensureReadRule({file,rule:{version:1,text:'亮灯即读。旧版规则。'}});
+  writeFileSync(file,read(file)+after);
+  assert.equal(ensureReadRule({file,rule:readRule}).status,'updated');
+  const updated=read(file);
+  assert(updated.startsWith(before) && updated.endsWith(after));
+  assert.equal(updated.match(/<!-- foxhub-read-rule:v2 /g)?.length,1);
+  assert(updated.includes(collaborationRule));
+  assert.match(collaborationRule,/sender.*owner.*用户交办.*同伴.*直接分工.*无需重复确认/);
+  assert.deepEqual(READ_RULE,readRule);
+  assert.equal(ensureReadRule({file,rule:readRule}).status,'unchanged');
+  assert.equal(read(file),updated);
+});
 test('a rule is compulsory for native, panel and registered identities. A broken card cannot block another identity',async t=>{
   const {api,dir,url,make,tokens,db}=await setup(t);
   const path=id=>join(dir,'agents',id,'AGENTS.md');

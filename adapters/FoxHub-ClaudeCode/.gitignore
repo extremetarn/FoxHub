@@ -1,0 +1,5 @@
+# The repository ignores build output named bin. This adapter ships JS sources there.
+!/bin/
+/bin/*
+!/bin/*.mjs
+.mimosa/

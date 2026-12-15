@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import assert from 'node:assert/strict';
 import { CodexHubWake } from '../codex-hub-wake.mjs';
+import { collaborationRule, sessionInstructions } from '../read-rule.mjs';
 
 const thread=crypto.randomUUID();
 const checks = [];
@@ -42,6 +43,15 @@ class FakeRpc extends EventEmitter {
 }
 
 const payload = key => ({ thread_id: thread, idempotency_key: key, messages: [{ seq: 1, sender: 'owner', body: 'owner instruction' }, { seq: 2, sender: 'zcode', body: 'peer feedback' }] });
+for (const profile of ['',sessionInstructions+'\nWork preferences']) {
+  await check('group senders and task collaboration survive delivery'+(profile?' with profile':''),async ({rpc,wake})=>{
+    await wake.start({...payload('collaboration'),profile});
+    const text=rpc.calls.find(c=>c.method==='turn/start').params.input[0].text;
+    assert.equal(text.split(collaborationRule).length,2);
+    assert(text.includes('"sender":"owner"') && text.includes('"sender":"zcode"'));
+    if (profile) assert(text.includes(profile));
+  });
+}
 async function check(name, fn) {
   const rpc = new FakeRpc();
   const state = mkdtempSync(resolve(tmpdir(),'foxhub-wake-review-'));

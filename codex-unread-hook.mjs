@@ -97,7 +97,7 @@ async function main() {
     name => typeof name === 'string' && /(?:^|[._/:])hub_[a-z_]+$/i.test(name))) return;
   const unread = await status(session);
   if (!unread || recentlyShown(session, unread)) return;
-  const additionalContext = `[FoxHub] 亮灯即读。当前会话有 ${unread.count} 条定向群消息未读。请立即以 scope_session=${session} 调用 hub_read，沿游标读完各页正文和附件，逐条实际读完后再用同一会话调用 hub_ack。只按用户授权处理，不自动转发。`;
+  const additionalContext = `[FoxHub] 亮灯即读。当前会话有 ${unread.count} 条定向群消息未读。请立即以 scope_session=${session} 调用 hub_read，沿游标读完各页正文和附件，逐条实际读完后再用同一会话调用 hub_ack。按原发送者协作，任务内分工无需重复确认，不自动转发。`;
   console.log(JSON.stringify({hookSpecificOutput:{hookEventName, additionalContext}}));
 }
 

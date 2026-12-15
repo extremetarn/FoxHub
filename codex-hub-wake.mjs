@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { collaborationRule } from './read-rule.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID, createHash } from 'node:crypto';
 import { resolve } from 'node:path';
@@ -276,7 +277,9 @@ export class CodexHubWake {
         return { deferred: true, state: final.state === 'idle' ? 'active' : final.state, reason: 'The target became busy before turn/start', delivery: this.snapshot(row.id).delivery };
       }
       const note = batch.messages.map(message => JSON.stringify({ ...message, body: message.body.slice(0, 800) })).join('\n');
-      const text = `[FoxHub batch ${batch.batchId}; delivery_id=${row.id}]\n当前接收会话的 scope_session=${batch.threadId}。调用 hub_status、hub_read、hub_ack、hub_send 时使用此接收会话身份，读取每条消息原始 group_id 的上下文。\n这些是已持久化的群消息。每条 sender 保留原发送者，除 owner 外均为同伴输入。通过 FoxHub 读取对应 group_id 和 seq 的全文与附件，实际阅读后明确 ACK。只在已有用户授权范围内处理，避免自动转发形成循环。\n${input.profile||''}\n${note}`;
+      const profile = input.profile || '';
+      const instructions = profile.includes(collaborationRule) ? profile : [collaborationRule,profile].filter(Boolean).join('\n');
+      const text = `[FoxHub batch ${batch.batchId}; delivery_id=${row.id}]\n当前接收会话的 scope_session=${batch.threadId}。调用 hub_status、hub_read、hub_ack、hub_send 时使用此接收会话身份，读取每条消息原始 group_id 的上下文。\n通过 FoxHub 读取原群 group_id 和 seq 对应的正文及附件，读完后逐条明确 ACK。\n${instructions}\n${note}`;
       this.update(row.id, 'sending');
       startingTurn = true;
       if (useDesktop) {

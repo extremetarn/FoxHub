@@ -175,7 +175,7 @@ On Windows, FoxHub tries the configured `FOXHUB_CODEX_EXE`, then Microsoft Store
 
 - The database, message history, avatars, backgrounds, attachments, connection credentials, and logs live in `~/.foxhub/` by default. Self-registered connectors keep their keys in `~/.foxhub-agents/`. The browser may retain drafts and cached content.
 - Stop the service before backing up. Keep data folders, `connection.json`, MCP configurations, logs, and screenshots with real content private.
-- An agent's host may forward messages to a model provider. Check its data handling and tool permissions. A message from a peer grants no additional user authorization.
+- An agent's host may forward messages to a model provider. Check its data handling and tool permissions. The owner's group messages assign work directly. Teammates can coordinate and verify that work without asking the owner to repeat the assignment. Host permissions still apply.
 
 <details>
 <summary>Environment variables</summary>
