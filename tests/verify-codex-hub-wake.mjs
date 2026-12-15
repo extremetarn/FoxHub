@@ -17,7 +17,17 @@ class FakeRpc extends EventEmitter {
   async start() {}
   async call(method, params) {
     this.calls.push({ method, params });
+    if (method === 'thread/resume' && this.resumeError) throw this.resumeError;
     if (method === 'thread/resume') return { thread: { status: { type: this.resumeStatus } } };
+    if (method === 'thread/queue/list') {
+      if (!this.queue) throw Error('Method not found: thread/queue/list');
+      return { data: this.queue };
+    }
+    if (method === 'thread/queue/add') {
+      if (this.queueAddError) throw this.queueAddError;
+      if (this.timeout) throw Error('RPC timeout: thread/queue/add; outcome may be unknown');
+      return { queuedSubmission: { id: 'submission-fixture', clientUserMessageId: this.receiptId ?? params.clientUserMessageId } };
+    }
     if (method === 'thread/turns/list') return { data: this.history };
     if (method === 'turn/start') {
       if (this.timeout) throw Error('RPC timeout: turn/start; outcome may be unknown');
@@ -83,6 +93,7 @@ await check('different batches cannot claim the same active thread', async ({ rp
 });
 await check('turn input preserves both original senders and omits configuration overrides', async ({ rpc, wake }) => {
   await wake.start(payload('identity'));
+  assert.equal(rpc.calls.some(call => call.method.startsWith('thread/queue/')), false);
   const params = rpc.calls.find(call => call.method === 'turn/start').params;
   assert.deepEqual(Object.keys(params).sort(), ['clientUserMessageId', 'input', 'threadId']);
   assert.match(params.input[0].text, /"sender":"owner"/);
@@ -140,20 +151,95 @@ await check('desktop-owned chat uses the native tool without independent resume'
   rpc.history = [{ id: 'desktop-turn', status: 'completed', items: [{ type: 'functionCallOutput', namespace: 'codex_app', name: 'send_message_to_thread', output: calls[0].text }] }];
   assert.equal((await wake.inspect(first.delivery.id)).delivery.turn_id, 'desktop-turn');
 });
-await check('writer conflict during resume retains the frozen request for retry', async ({ rpc, wake }) => {
-  const original = rpc.call.bind(rpc);
-  rpc.call = async (method, params) => {
-    if (method === 'thread/resume') throw Error(`thread ${thread} already has an active writer`);
-    return original(method, params);
-  };
+const submissions = rpc => rpc.calls.filter(({ method }) => method === 'turn/start' || method === 'thread/queue/add');
+const liveWriter = () => Error(`thread ${thread} already has a live local writer`);
+await check('unrelated resume errors never probe or use the queue', async ({ rpc, wake }) => {
+  rpc.resumeError = Error('Thread not found');
+  rpc.queue = [];
+  assert.equal((await wake.start(payload('resume-failed'))).delivery.state, 'rejected');
+  assert.deepEqual(rpc.calls.map(c => c.method), ['thread/resume']);
+});
+await check('writer conflict on a CLI without queue support retains the frozen request for retry', async ({ rpc, wake }) => {
+  rpc.resumeError = Error(`thread ${thread} already has an active writer`);
   const first = await wake.start(payload('writer-conflict'));
   assert.equal(first.deferred, true);
   assert.equal(wake.lookup('writer-conflict').state, 'deferred');
-  rpc.call = original;
+  assert.deepEqual(rpc.calls.map(c => c.method), ['thread/resume', 'thread/queue/list']);
+  rpc.resumeError = null;
   const next = await wake.start(payload('writer-conflict'));
   assert.equal(next.delivery.id, first.delivery.id);
   assert.equal(next.delivery.state, 'accepted');
 });
+await check('a CLI missing queue/add defers without attempting turn/start', async ({ rpc, wake }) => {
+  rpc.resumeError = liveWriter();
+  rpc.queue = [];
+  rpc.queueAddError = Object.assign(Error('Method not found: thread/queue/add'), { code: -32601 });
+  const first = await wake.start(payload('queue-unavailable'));
+  assert.equal(first.deferred, true);
+  assert.equal(first.reason, rpc.resumeError.message);
+  assert.deepEqual(submissions(rpc).map(c => c.method), ['thread/queue/add']);
+  rpc.resumeError = null;
+  const next = await wake.start(payload('queue-unavailable'));
+  assert.equal(next.delivery.id, first.delivery.id);
+  assert.equal(next.delivery.state, 'accepted');
+});
+await check('an idle thread with a live writer receives one queued submission, reconciled by delivery marker', async ({ rpc, wake }) => {
+  rpc.resumeError = liveWriter();
+  rpc.queue = [];
+  const { delivery } = await wake.start(payload('queued'));
+  assert.equal(delivery.state, 'accepted');
+  assert.equal(delivery.turn_id, null);
+  assert.deepEqual(rpc.calls.map(c => c.method), ['thread/resume', 'thread/queue/list', 'thread/queue/add']);
+  assert.equal(rpc.calls[1].params.threadId, thread);
+  const { params } = submissions(rpc)[0];
+  assert.deepEqual(Object.keys(params).sort(), ['clientUserMessageId', 'input', 'threadId']);
+  assert.equal(params.threadId, thread);
+  assert.equal(params.clientUserMessageId, delivery.id);
+  assert.ok(params.input[0].text.includes(`delivery_id=${delivery.id}]`));
+  assert.match(params.input[0].text, /"sender":"owner"/);
+  assert.match(params.input[0].text, /"sender":"zcode"/);
+  const replay = await wake.start(payload('queued'));
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.delivery.id, delivery.id);
+  wake.db.prepare('UPDATE deliveries SET created_at=? WHERE id=?').run(new Date(Date.now()-120000).toISOString(), delivery.id);
+  assert.equal((await wake.inspect(delivery.id)).inspection_error, undefined);
+  rpc.history = [{ id: 'unrelated', status: 'completed', items: [] }];
+  assert.equal((await wake.inspect(delivery.id)).delivery.state, 'accepted');
+  rpc.history.push({ id: 'owner-turn', status: 'completed', items: [{ type: 'userMessage', content: params.input }] });
+  const completed = (await wake.inspect(delivery.id)).delivery;
+  assert.equal(completed.turn_id, 'owner-turn');
+  assert.equal(completed.state, 'completed');
+  assert.equal(submissions(rpc).length, 1);
+});
+await check('a nonempty writer queue defers the batch without submitting it', async ({ rpc, wake }) => {
+  rpc.resumeError = liveWriter();
+  rpc.queue = [{ id: 'other-submission' }];
+  assert.equal((await wake.start(payload('occupied'))).deferred, true);
+  assert.equal(submissions(rpc).length, 0);
+});
+await check('activity after the queue probe still blocks submission', async ({ rpc, wake }) => {
+  rpc.resumeError = liveWriter();
+  rpc.queue = [];
+  wake.lifecycle = async () => ({ state: rpc.calls.some(c => c.method === 'thread/queue/list') ? 'active' : 'idle' });
+  assert.equal((await wake.start(payload('queue-race'))).deferred, true);
+  assert.equal(submissions(rpc).length, 0);
+});
+for (const fault of ['timeout', 'mismatched receipt', 'writer conflict after submission']) {
+  await check(`queue ${fault} retains an unknown outcome without a second send`, async ({ rpc, wake }) => {
+    rpc.resumeError = liveWriter();
+    rpc.queue = [];
+    if (fault === 'timeout') rpc.timeout = true;
+    else if (fault === 'writer conflict after submission') rpc.queueAddError = liveWriter();
+    else rpc.receiptId = 'unrelated-client-message';
+    const { delivery } = await wake.start(payload('uncertain-queue'));
+    assert.equal(delivery.state, 'unknown');
+    assert.equal(delivery.turn_id, null);
+    const replay = await wake.start(payload('uncertain-queue'));
+    assert.equal(replay.replayed, true);
+    assert.equal(replay.delivery.id, delivery.id);
+    assert.deepEqual(submissions(rpc).map(c => c.method), ['thread/queue/add']);
+  });
+}
 await check('unknown desktop result is retained without automatically resending', async ({ wake }) => {
   let sends = 0;
   wake.desktop = { available: () => true, send: async () => { sends++; throw Error('Unknown desktop send outcome: connection closed'); } };

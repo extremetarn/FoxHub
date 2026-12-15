@@ -177,7 +177,8 @@ function receipts(m){
    // hub will send it again by itself, 'stopped' once the hub has given up.
    const ack=seen.has(d.role),inspection=d.error?.startsWith('Codex inspect '),retrying=d.retry==='scheduled',stopped=d.retry==='stopped';
    const bad=inspection||(!retrying&&(!ack||!stopped)&&['failed','unknown','interrupted','rejected','needs_attention'].includes(d.state));
-   const state=inspection?'轮次核对异常':retrying?'暂未接收 · 自动重试':stopped?'暂未接收 · 已停止重试':d.state==='pending'&&d.role==='zcode'&&!extension?'扩展离线，已排队':states[d.state]||d.state||'';
+   const writerBusy=d.role==='codex'&&d.state==='deferred'&&/already has (?:an active|a live local) writer/i.test(d.error||'');
+   const state=inspection?'轮次核对异常':writerBusy?'等待会话释放写入权':retrying?'暂未接收 · 自动重试':stopped?'暂未接收 · 已停止重试':d.state==='pending'&&d.role==='zcode'&&!extension?'扩展离线，已排队':states[d.state]||d.state||'';
    const details=[state,d.transport,d.error].filter(Boolean).join(' · ');
    return `<span class="receipt ${bad?'bad':ack?'ok':''}" title="${esc(details)}">${ack?icon('check'):''}${nameOf(d.role)} ${ack?'已读'+(bad&&!stopped?' · '+state:''):esc(state)}</span>`;
  }).join('');

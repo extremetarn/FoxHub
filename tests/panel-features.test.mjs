@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { readFileSync,writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
+import { runInNewContext } from 'node:vm';
 import { fixture } from './fixture.mjs';
 
 const omit=['codex','zcode'];
@@ -14,6 +15,16 @@ const jpeg=Buffer.concat([Buffer.from([255,216,255,224,0,16]),Buffer.from('JFIF\
 const svg=Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
 const invalid=Buffer.from('RIFF1234WEBPxxxx');
 const auth=token=>({authorization:'Bearer '+token});
+
+test('Codex receipts distinguish waiting for a writer from waiting for an idle thread',()=>{
+  const source=readFileSync(join(import.meta.dirname,'../panel/app.js'),'utf8');
+  const render=runInNewContext(source.slice(source.indexOf('const states='),source.indexOf('function routeLabel(m){'))+'\nreceipts',
+    {esc:String,icon:()=>'',nameOf:id=>id,extension:true});
+  const receipt=error=>render({sender:'owner',deliveries:[{role:'codex',state:'deferred',error}]});
+  for(const writer of ['an active','a live local'])
+    assert.match(receipt(`thread id already has ${writer} writer`),/codex 等待会话释放写入权/);
+  assert.match(receipt('Target thread is active'),/codex 等待空闲/);
+});
 
 test('attachments preserve names and ids, preview only inline raster signatures for the owner panel',async()=>{
   const f=await fixture();

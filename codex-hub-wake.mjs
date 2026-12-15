@@ -161,7 +161,8 @@ export class CodexHubWake {
         cursor = response.nextCursor;
         if (!cursor) break;
       }
-      if (!matched && Date.now()-Date.parse(delivery.created_at)>60000)
+      // A frozen batch can spend much longer than a minute waiting for its writer.
+      if (!matched && Date.now()-Date.parse(delivery.updated_at)>60000)
         return problem('未在最近的轮次中找到对应投递，继续核对');
     } catch (error) {
       return problem(inspectReason(error.code,error.message));
@@ -246,13 +247,28 @@ export class CodexHubWake {
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
 
     let startingTurn = false;
+    let queueReason;
     this.starting.add(row.id);
     try {
       const useDesktop = this.desktop?.available(batch.threadId) === true;
       let resumed;
       if (!useDesktop) {
         await this.rpc.start();
-        resumed = await this.rpc.call('thread/resume', { threadId: batch.threadId, excludeTurns: true });
+        try {
+          resumed = await this.rpc.call('thread/resume', { threadId: batch.threadId, excludeTurns: true });
+        } catch (error) {
+          if (!writerConflict(error.message)) throw error;
+          // An idle desktop can still own the thread. Leave it in charge of starting
+          // the turn. Older servers without a native queue keep the retry path.
+          const pending = await this.rpc.call('thread/queue/list', { threadId: batch.threadId, limit: 1 }).catch(() => null);
+          if (!Array.isArray(pending?.data)) throw error;
+          if (pending.data.length || pending.nextCursor) {
+            const reason = 'The target thread has queued Codex input';
+            this.update(row.id, 'deferred', { error: reason });
+            return { deferred: true, state: 'active', reason, delivery: this.snapshot(row.id).delivery };
+          }
+          queueReason = error.message;
+        }
       }
       const final = await this.lifecycle(batch.threadId);
       if (resumed?.thread?.status?.type === 'active' || final.state !== 'idle') {
@@ -269,11 +285,22 @@ export class CodexHubWake {
         this.update(row.id, 'accepted');
         return { replayed: false, delivery: this.snapshot(row.id).delivery };
       }
-      const result = await this.rpc.call('turn/start', {
+      const request = {
         threadId: batch.threadId,
         clientUserMessageId: row.id,
         input: [{ type: 'text', text }],
-      });
+      };
+      if (queueReason) {
+        this.append(row.id, 'transport', { name: 'codex-queue' });
+        const result = await this.rpc.call('thread/queue/add', request);
+        const receipt = result?.queuedSubmission;
+        if (typeof receipt?.id !== 'string' || !receipt.id || receipt.clientUserMessageId !== row.id)
+          throw new Error('Unknown thread/queue/add outcome: missing or mismatched receipt');
+        // Only the owning writer knows the eventual turn id. inspect() matches the delivery marker.
+        this.update(row.id, 'accepted');
+        return { replayed: false, delivery: this.snapshot(row.id).delivery };
+      }
+      const result = await this.rpc.call('turn/start', request);
       if (!result.turn?.id) throw new Error('Unknown turn/start outcome: response has no turn id');
       const current = this.snapshot(row.id).delivery;
       this.update(row.id, current.state === 'needs_attention' ? 'needs_attention' : 'accepted', { turn_id: result.turn.id, error: current.error });
@@ -285,11 +312,13 @@ export class CodexHubWake {
       }
       return { replayed: false, delivery: this.snapshot(row.id).delivery };
     } catch (error) {
-      if (writerConflict(error.message) || error.beforeSend) {
-        this.update(row.id, 'deferred', { error: error.message.slice(0, 500) });
-        return { deferred: true, state: 'active', reason: error.message, delivery: this.snapshot(row.id).delivery };
+      const queueUnsupported = queueReason && startingTurn && error.code === -32601;
+      if ((!startingTurn && writerConflict(error.message)) || error.beforeSend || queueUnsupported) {
+        const reason = queueUnsupported ? queueReason : error.message;
+        this.update(row.id, 'deferred', { error: reason.slice(0, 500) });
+        return { deferred: true, state: 'active', reason, delivery: this.snapshot(row.id).delivery };
       }
-      const uncertain = startingTurn && /timeout|transport|closed|EPIPE|unknown/i.test(error.message);
+      const uncertain = startingTurn && (queueReason || writerConflict(error.message) || /timeout|transport|closed|EPIPE|unknown/i.test(error.message));
       const state = uncertain ? 'unknown' : 'rejected';
       this.update(row.id, state, { error: error.message.slice(0, 500) });
       return { replayed: false, delivery: this.snapshot(row.id).delivery };
