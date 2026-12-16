@@ -74,6 +74,14 @@ test('older DSH cards retain the wait/inbox protocol until explicitly upgraded',
   assert.match(updated.$('adapterHint').textContent,/保存即授权.*\/ready.*\/result.*\/wait.*\/inbox.*收不到新消息/s);
 });
 
+function checkSwitchPrompt(message){
+  assert.match(message,/「DSH」.*监听接入.*自治插件/);
+  assert.match(message,/插件主动领取.*只支持监听.*收不到新消息/);
+  assert.match(message,/不确定.*「取消」.*原设置不变.*编辑会保留/);
+  assert.match(message,/支持主动领取.*正在运行.*「确定」保存/);
+  assert.doesNotMatch(message,/\/(?:v1|ready|result|wait|inbox)\b|handoff_recent|交接声明/);
+}
+
 test('a listener is handed to a plugin only after the owner confirms it, and cancelling keeps every edit',async()=>{
   const ui=panel([dsh]);
   ui.editCard(dsh);
@@ -84,12 +92,14 @@ test('a listener is handed to a plugin only after the owner confirms it, and can
   ui.$('readState').checked=true;
   ui.select('adapterKind','plugin');
   assert.equal(ui.$('handoffState').hidden,false);
-  assert.match(ui.$('handoffState').textContent,/近 45 秒内没有插件.*FoxHub-DSH 1\.0\.1/s);
+  assert.match(ui.$('handoffState').textContent,/近 45 秒内.*没有收到.*FoxHub-DSH 1\.0\.1 仅支持监听/);
   const before=ui.html();
   await ui.$('saveCard').onclick();
   // Cancelled: nothing is sent and nothing is redrawn, so every change made above is still there.
   assert.equal(ui.asked.length,1);
-  assert.match(ui.asked[0],/近 45 秒内没有看到「DSH」.*\/v1\/agent\/ready.*\/v1\/agent\/result.*FoxHub-DSH 1\.0\.1.*领不到新消息/s);
+  checkSwitchPrompt(ui.asked[0]);
+  assert.match(ui.asked[0],/近 45 秒内.*没有收到.*主动领取/);
+  assert.doesNotMatch(ui.asked[0],/当前 Hub 无法显示/);
   assert.deepEqual(ui.calls,[]);
   assert.equal(ui.$('error').textContent,'');
   assert.equal(ui.$('sheet').open,true);
@@ -123,7 +133,7 @@ test('no question once the Hub saw the plugin declare, for a new card, or for a 
   const seen=panel([{...dsh,handoff_recent:true}]);
   seen.editCard(dsh);
   seen.select('adapterKind','plugin');
-  assert.match(seen.$('handoffState').textContent,/近 45 秒内有插件.*不是授权，也不代表消息已送达/s);
+  assert.match(seen.$('handoffState').textContent,/保存后才会授权.*近 45 秒内.*已声明.*消息是否送达/);
   assert.equal((await seen.save()).capabilities.send,true);
   assert.equal(seen.asked.length,0);
   const fresh=panel();
@@ -138,13 +148,13 @@ test('no question once the Hub saw the plugin declare, for a new card, or for a 
   const handed={...dsh,capabilities:{send:true},adapter:{kind:'plugin',transport:'hand-off'}};
   const kept=panel([handed]);
   kept.editCard(handed);
-  assert.match(kept.$('handoffState').textContent,/^已授权交接，近 45 秒内没有插件/s);
+  assert.match(kept.$('handoffState').textContent,/^已授权。近 45 秒内.*没有收到/);
   assert.equal((await kept.save()).capabilities.send,true);
   assert.equal(kept.asked.length,0);
   const live=panel([{...handed,handoff_recent:true}]);
   live.editCard(handed);
-  assert.match(live.$('handoffState').textContent,/^已授权交接，近 45 秒内有插件.*不代表消息已送达。$/);
-  assert.doesNotMatch(live.$('handoffState').textContent,/不是授权/);
+  assert.match(live.$('handoffState').textContent,/^已授权。近 45 秒内.*已声明.*消息是否送达/);
+  assert.doesNotMatch(live.$('handoffState').textContent,/保存后才会授权/);
 });
 
 test('a Hub that does not report declarations asks the same question and still saves',async()=>{
@@ -152,15 +162,17 @@ test('a Hub that does not report declarations asks the same question and still s
   const ui=panel([older],true);
   ui.editCard(older);
   ui.select('adapterKind','plugin');
-  assert.match(ui.$('handoffState').textContent,/当前 Hub 不报告插件的交接声明.*\/ready.*\/result/s);
+  assert.match(ui.$('handoffState').textContent,/当前 Hub 无法显示插件是否支持主动领取/);
   const saved=await ui.save();
   assert.equal(ui.asked.length,1);
-  assert.match(ui.asked[0],/当前 Hub 不报告交接声明，无法确认「DSH」/);
+  checkSwitchPrompt(ui.asked[0]);
+  assert.match(ui.asked[0],/当前 Hub 无法显示插件是否支持主动领取/);
+  assert.doesNotMatch(ui.asked[0],/45 秒|没有收到/);
   assert.deepEqual(saved.capabilities,{send:true});
   // A card that Hub already handed off says so, without a state it cannot have.
   const handed=panel([{...older,capabilities:{send:true}}]);
   handed.editCard({...older,capabilities:{send:true}});
-  assert.match(handed.$('handoffState').textContent,/^已授权交接。当前 Hub 不报告/s);
+  assert.match(handed.$('handoffState').textContent,/^已授权。当前 Hub 无法显示/);
   assert.equal(handed.asked.length,0);
 });
 
@@ -170,7 +182,7 @@ test('the hand-off state follows the poll while the sheet is open, and goes with
   const ui=panel([dsh]);
   ui.editCard(dsh);
   ui.select('adapterKind','plugin');
-  assert.match(ui.$('handoffState').textContent,/近 45 秒内没有插件/s);
+  assert.match(ui.$('handoffState').textContent,/近 45 秒内.*没有收到/);
   ui.select('adapterKind','listener');
   assert.equal(ui.$('handoffState').hidden,true);
   ui.select('adapterKind','plugin');
@@ -178,7 +190,7 @@ test('the hand-off state follows the poll while the sheet is open, and goes with
   // The poll replaces the list while the sheet stays open from the older row.
   ui.context.cards=[{...dsh,handoff_recent:true}];
   ui.refreshCardDetails();
-  assert.match(ui.$('handoffState').textContent,/近 45 秒内有插件/s);
+  assert.match(ui.$('handoffState').textContent,/近 45 秒内.*已声明/);
   assert.equal((await ui.save()).capabilities.send,true);
   assert.equal(ui.asked.length,0);
   const shown=ui.$('handoffState').textContent;
@@ -190,10 +202,10 @@ test('the hand-off state follows the poll while the sheet is open, and goes with
   const late=panel([{...dsh,handoff_recent:true}]);
   late.editCard({...dsh,handoff_recent:true});
   late.select('adapterKind','plugin');
-  assert.match(late.$('handoffState').textContent,/近 45 秒内有插件/s);
+  assert.match(late.$('handoffState').textContent,/近 45 秒内.*已声明/);
   late.context.cards=[dsh];
   late.refreshCardDetails();
-  assert.match(late.$('handoffState').textContent,/近 45 秒内没有插件/s);
+  assert.match(late.$('handoffState').textContent,/近 45 秒内.*没有收到/);
   await late.$('saveCard').onclick();
   assert.equal(late.asked.length,1);
   assert.deepEqual(late.calls,[]);

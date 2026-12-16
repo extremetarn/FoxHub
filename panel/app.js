@@ -421,15 +421,17 @@ const latest=c=>cards.find(x=>x.id===c?.id)||c;
 // handoff_recent is the Hub's note that a client using this card's key said it takes hand-offs in the
 // last 45 seconds. It is the plugin's own statement: no authorization and no proof that a message
 // arrived. A Hub that does not report it leaves the field out, and a card without a key has none.
+const handoffWarning=c=>c.handoff_recent===false
+  ?'近 45 秒内，Hub 没有收到插件支持主动领取的通知。'
+  :'当前 Hub 无法显示插件是否支持主动领取。';
 function handoffText(c,{fresh,plugin}){
  if(!plugin)return '';
- if(fresh)return '新卡保存后才有密钥，插件之后才会声明支持交接，现在没有声明是正常的。';
- const granted=!!c.capabilities?.send,lead=granted?'已授权交接，':'';
- if(c.handoff_recent===true)return lead+'近 45 秒内有插件用本卡密钥声明支持交接。'
-   +(granted?'这是插件自己的声明，不代表消息已送达。':'这是插件自己的声明，不是授权，也不代表消息已送达。');
- if(c.handoff_recent===false)return lead+'近 45 秒内没有插件用本卡密钥声明支持交接：它可能没在运行，'
-   +'或仍是只支持 /wait 与 /inbox 的旧版，例如 FoxHub-DSH 1.0.1。';
- return (granted?'已授权交接。':'')+'当前 Hub 不报告插件的交接声明，无法确认插件是否支持 /ready 与 /result。';
+ if(fresh)return '新卡保存后才有密钥。插件用密钥连接后，才能告诉 Hub 它支持主动领取。';
+ const granted=!!c.capabilities?.send;
+ if(c.handoff_recent===true)return (granted?'已授权。':'保存后才会授权。')
+   +'近 45 秒内，插件已声明支持主动领取。消息是否送达请查看投递记录。';
+ return (granted?'已授权。':'')+handoffWarning(c)
+   +(c.handoff_recent===false?'请检查插件是否已启动。FoxHub-DSH 1.0.1 仅支持监听。':'');
 }
 // How the open sheet shows the hand-off state of the card it edits. Every sheet starts without one.
 let handoffView=null;
@@ -443,9 +445,11 @@ function action(id,fn){
  el.onclick=async()=>{el.disabled=true;$('error').textContent='';try{await fn();}catch(e){$('error').textContent=e.message;}finally{el.disabled=false;}};
 }
 // The owner decides this one themselves: cancelling leaves the sheet and everything typed in it as it is.
-const confirmHandoff=c=>confirm((c.handoff_recent===false?'近 45 秒内没有看到':'当前 Hub 不报告交接声明，无法确认')+'「'+c.name+'」的插件声明支持交接。\n\n'
-  +'请确认正在运行的插件已实现 /v1/agent/ready 领取和 /v1/agent/result 回报。只支持 /wait 或 /inbox 的旧版插件（如 FoxHub-DSH 1.0.1）授权后领不到新消息。\n\n'
-  +'确定已支持，保存并授权？');
+const confirmHandoff=c=>confirm('要把「'+c.name+'」从“监听接入”改成“自治插件”吗？\n\n'
+  +'切换后，新消息需要插件主动领取。只支持监听的插件将收不到新消息。\n'
+  +handoffWarning(c)+'\n\n'
+  +'不确定请点「取消」。原设置不变，本次编辑会保留。\n'
+  +'确认插件支持主动领取且正在运行，再点「确定」保存。');
 $('closeSheet').onclick=()=>$('sheet').close();
 function selfSetup(){
  const slot=crypto.randomUUID();
