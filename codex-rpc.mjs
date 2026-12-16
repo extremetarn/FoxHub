@@ -88,7 +88,7 @@ export class CodexRpc extends EventEmitter {
       }
       if(m.method) this.emit('notification',m);
     });
-    await this.call('initialize',{clientInfo:{name:'foxhub_conversations',version:'0.4.2'},capabilities:{experimentalApi:true}});
+    await this.call('initialize',{clientInfo:{name:'foxhub_conversations',version:'0.5.0'},capabilities:{experimentalApi:true}});
     if (closed) throw new Error('Codex transport closed during initialization');
     child.stdin.write(JSON.stringify({method:'initialized'})+'\n');
     initialized=true;
