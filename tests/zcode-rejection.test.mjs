@@ -365,10 +365,15 @@ test('the extension retries a rejected send as the same batch and waits only for
     await until(()=>waits.length===1);
     assert.equal(waits[0].sends,2);
     assert.equal(waits[0].operations[0].commandId,'cmd-2');
-    let log=readFileSync(join(f.dir,'http.log'),'utf8');
+    // waitSessions starts before the extension posts the operation receipt.
+    // Poll the file until that receipt arrives, then check the same snapshot.
+    const log=await until(()=>{
+      const snapshot=readFileSync(join(f.dir,'http.log'),'utf8');
+      return snapshot.includes(' ext operation ok=true ') && snapshot;
+    });
     assert.match(log,/ext admission ok=true adm=rejected dlv=none attempt=\S+ reason=initial_execution_was_not_admitted/);
     assert.match(log,/ext admission ok=true adm=accepted dlv=start_now attempt=\S+ /);
-    await until(()=>log.split('\n').filter(line=>/ ext operation ok=true /.test(line)).length===1);
+    assert.equal(log.split('\n').filter(line=>/ ext operation ok=true /.test(line)).length,1);
 
     const thrown=(await b.send('the host throws instead of answering')).message.seq;
     await until(()=>b.row(thrown)?.state==='unknown');

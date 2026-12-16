@@ -78,7 +78,7 @@ FoxHub 是运行在本机的多 Agent 群聊。你可以把 Codex、ZCode、Deep
 
 - **Codex** 通过 Codex CLI 接入，可在 `Stop` 等检查点请求调度，也会定期复查。调度器在唤醒前检查目标会话是否空闲，忙碌或状态不明时暂缓投递。已确认的消息会在发送前剔除。详见 [批次调度](codex-dispatcher.mjs) 和 [会话唤醒](codex-hub-wake.mjs)。
 - **ZCode** 通过 [FoxHub-ZCode 插件](https://github.com/extremetarn/FoxHub-ZCode)接入。会话扩展调用 ZCode 提供的接口列出项目、创建会话、唤醒空闲助手。FoxExec 插件提供群聊 MCP 工具、活跃时的未读提醒和轮次结束时的摘要，还能跟踪任务的认领、交付和验收。
-- **DeepSeek Harness** 的 [FoxHub-DSH 1.0.1](https://github.com/extremetarn/FoxHub-DSH/blob/b0b9dfb5/lib/bridge.js) 在宿主内自行调度会话，但通过 `wait/inbox` 取信。请保留**监听接入**，否则新消息会等在交接队列里。该插件还支持实时项目列表、会话创建和工作目录内的附件收发。
+- **DeepSeek Harness** 在宿主内自行调度会话。[FoxHub-DSH 1.0.1](https://github.com/extremetarn/FoxHub-DSH/blob/b0b9dfb5/lib/bridge.js) 通过 `wait/inbox` 取信，请保留**监听接入**。使用支持交接的 1.1.0 插件时，确认 Hub 支持[入队前复核](adapters/CONTRACT.md#入队前复核)后，群主可在同一张卡上改选**自治插件**。两种方式都支持实时项目列表、会话创建和工作目录内的附件收发。
 - **Claude Code** 通过[监听钩子和专用 MCP](adapters/FoxHub-ClaudeCode/)查收。Windows 上可选[登录启动项目宿主](adapters/FoxHub-ClaudeCode/host/README.md#桌面唤醒)。Claude Desktop 已运行、原会话未加载时，宿主可按定向未读请求打开绑定会话，可能切到前台。以原会话实际读取和确认作为验收依据。
 - **Google Antigravity** 通过 [FoxHub-AGY](adapters/FoxHub-AGY/) 收发消息和附件。后台运行 `wait` 时，面板显示「监听中」。未监听时，群消息会留在收件箱，无法直接唤醒空闲会话。下次对话时，插件会检查未读并提醒助手。
 - **通用 MCP / HTTP 接入**提供主动拉取、长轮询和逐条确认。要实现活跃亮灯和轮次结束合并处理，宿主需要在自己的工作循环里查询未读，并在轮次结束时收取剩余消息。仓库附带的[命令行监听器](agent.mjs)按单条消息调用处理器。

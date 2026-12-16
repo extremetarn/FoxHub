@@ -211,6 +211,7 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
     if (id!=='owner' && (native || b.enabled!==false)) requireRule(id);
     const card=get(id);
     if (token || !wake || takesHandoffs(card) || b.enabled===false) listeners.delete(id);
+    if (token || b.enabled===false) handoffClients.delete(id);
     prune();
     return {card,token,...(id==='owner' ? {} : {read_rule:readRule})};
   }
@@ -238,6 +239,7 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
       self_managed:true, revision:0});
   }));
   const lastSeen=new Map();
+  const handoffClients=new Map();
   // Scope null listens to every group on the card. A pinned listener must
   // never turn on the indicator in another group sharing that identity.
   const listeners=new Map();
@@ -265,7 +267,9 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
     }).map(x=>x.id)};
   }
   const overview=()=>({
-    cards:db.prepare(`SELECT ${publicCols} FROM identities ORDER BY rowid`).all().map(c=>({...decodeCard(c),listening:!!listeners.get(c.id)?.size,online:Date.now()-(lastSeen.get(c.id)||0)<45000})),
+    cards:db.prepare(`SELECT ${publicCols} FROM identities ORDER BY rowid`).all().map(c=>({...decodeCard(c),
+      ...(!isBuiltin(c.id) ? {handoff_recent:Date.now()-(handoffClients.get(c.id)||0)<45000} : {}),
+      listening:!!listeners.get(c.id)?.size,online:Date.now()-(lastSeen.get(c.id)||0)<45000})),
     appearance:appearance(), connector:root
   });
   const projectView = row => row.project_id ? {project_id:row.project_id,name:row.project_name,
@@ -274,15 +278,20 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
     FROM group_agents a JOIN groups g USING(group_id) LEFT JOIN project_bindings p USING(scope)
     WHERE agent=? AND archived=0 AND (p.state IS NULL OR p.state='ready')`).all(id)
     .map(g=>({group_id:g.group_id,scope:g.scope,name:g.name,project:projectView(g)}));
-  function self(id) {
+  function self(id,_m,q) {
     lastSeen.set(id,Date.now());
+    // An optional declaration from an authenticated adapter is only a panel
+    // hint. It never grants send, changes the route, or claims a delivery.
+    const announce=!isBuiltin(id) && q?.get('handoff')==='v1' && q.getAll('handoff').length===1;
+    if (announce) handoffClients.set(id,Date.now());
     handoff.settle(id,null);
     const card=get(id);
     if (card?.project_source==='published') card.projects=projects.published(id);
     const project_setup=card?.self_managed && card.project_source==='none' ?
       'If you support projects, use hub_tune with revision, project_source and projects. Use published for shared projects, host for a live project adapter. Plain chat needs no setup.' : undefined;
     const groups=bindings(id).map(g=>({...g,members:members(requireGroup(g.group_id)).map(m=>({id:m.id,name:get(m.id).name}))}));
-    return {card,project_setup,groups,directories:groups.map(g=>directory(id,g.group_id)),read_rule:readRule};
+    return {card,project_setup,groups,directories:groups.map(g=>directory(id,g.group_id)),read_rule:readRule,
+      ...(announce ? {handoff:{version:1,preflight:true}} : {})};
   }
   route('GET',/^\/v1\/agent\/me$/,self);
   route('POST',/^\/v1\/agent\/me$/,(id,_m,_q,b)=>transaction(()=>{

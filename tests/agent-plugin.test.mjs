@@ -40,6 +40,32 @@ async function setup(t, capabilities, project = false) {
   };
 }
 
+test('announce works before a grant and never changes which consumer receives mail',async t=>{
+  const {f,options,id,post,row}=await setup(t,{});
+  const plugin=createAgentPlugin({...options,host:{send(){assert.fail('input sent');}}});
+  const seq=await post('listen');
+  assert.deepEqual(await plugin.announce(),{enabled:false,preflight:true});
+  const card=(await f.api('/panel-home')).cards.find(c=>c.id===id);
+  assert.equal(card.handoff_recent,true);
+  assert.equal(card.adapter.kind,'listener');
+  assert.equal(row(seq).state,'inbox');
+});
+
+test('preflight prevents injection when an ACK races the ready response',async t=>{
+  const {f,options,post,row}=await setup(t,{send:true});
+  const seq=await post('check me');
+  let inputs=0;
+  const plugin=createAgentPlugin({...options,host:{send(){inputs++;}}});
+  intercept(t,async (url,init,next)=>{
+    const response=await next();
+    if(url.pathname.endsWith('/ready')) await f.api('/v1/agent/ack',{scope_session:options.scope_session,seq},options.token);
+    return response;
+  });
+  assert.equal((await plugin.ready()).parked,'stale');
+  assert.equal(row(seq).state,'acknowledged');
+  assert.equal(inputs,0);
+});
+
 test('a plugin pins the project and session, takes one input per ready event and never ACKs', async t => {
   const {f,options,id,group,other,post,row} = await setup(t, {send:true,inspect_delivery:true,list_sessions:true}, true);
   const elsewhere = await post('Another group', other);
@@ -62,6 +88,8 @@ test('a plugin pins the project and session, takes one input per ready event and
   assert.equal(inputs[0].project_id,'p');
   assert.equal(inputs[0].scope_session,options.scope_session);
   assert.match(inputs[0].prompt,/First request/);
+  assert.equal(inputs[0].message_id,f.db.prepare('SELECT id FROM messages WHERE seq=?').get(first).id);
+  assert.equal(await inputs[0].recheck(),false);
   assert.equal(JSON.stringify(inputs).includes(options.token),false);
   assert.equal(row(first).attempt,inputs[0].attempt);
   assert.equal(checks[0].attempt,receipt.attempt);

@@ -87,7 +87,7 @@ export function createHandoff({ db, fail, route, transaction, get, scopeOf }) {
         || (status === 'waiting' && body.target.waitingFor !== 'input'))) {
       return { handed: [], parked: 'target' };
     }
-    const rows = db.prepare(`SELECT d.rowid, d.message_seq AS seq, d.attempt FROM deliveries d
+    const rows = db.prepare(`SELECT d.rowid, d.message_seq AS seq, m.id AS message_id, d.attempt FROM deliveries d
       JOIN messages m ON m.seq=d.message_seq JOIN groups g ON g.group_id=m.group_id
       WHERE d.role=? AND d.native_target=? AND d.state IN ('waiting','inbox') AND g.archived=0
         AND instr(','||m.acked_by||',',','||?||',')=0 ORDER BY m.seq LIMIT ?`).all(id, binding.scope, id, HAND_OFF_BATCH + 1);
@@ -97,7 +97,7 @@ export function createHandoff({ db, fail, route, transaction, get, scopeOf }) {
       const attempt = row.attempt ?? randomBytes(9).toString('base64url');
       db.prepare("UPDATE deliveries SET state='handed', transport='hand-off', error=NULL, attempt=?, updated_at=? WHERE rowid=?")
         .run(attempt, time(), row.rowid);
-      handed.push({ seq: row.seq, attempt, prompt: promptOf(row.seq, binding.scope, card.profile || '') });
+      handed.push({ seq: row.seq, message_id: row.message_id, attempt, prompt: promptOf(row.seq, binding.scope, card.profile || '') });
     }
     return { handed, has_more: rows.length > limit };
   }));
@@ -160,7 +160,19 @@ export function createHandoff({ db, fail, route, transaction, get, scopeOf }) {
     if (!Number.isSafeInteger(seq)) fail(400, '无效序号');
     const row = own(id, binding.scope, seq);
     if (!row) fail(403, '仅可查询自己的投递');
-    return { state: row.inspection ?? 'unobservable', attempt: row.attempt ?? undefined };
+    const view = { state: row.inspection ?? 'unobservable', attempt: row.attempt ?? undefined };
+    if (q.has('attempt')) {
+      const attempt = q.get('attempt');
+      if (q.getAll('attempt').length !== 1 || !ATTEMPT_ID.test(attempt)) fail(400, 'Invalid attempt');
+      // Resolving a desktop session can take time. Check the exact outstanding
+      // claim just before enqueueing, without refreshing the lease or claiming mail.
+      view.current = takesHandoffs(get(id)) && row.state === 'handed' && row.attempt === attempt &&
+        !!db.prepare(`SELECT 1 FROM deliveries d JOIN messages m ON m.seq=d.message_seq
+          WHERE d.rowid=? AND m.group_id=? AND d.updated_at>=?
+            AND instr(','||m.acked_by||',',','||?||',')=0`)
+          .get(row.rowid, binding.group_id, new Date(Date.now() - HAND_OFF_LEASE_MS).toISOString(), id);
+    }
+    return view;
   });
 
   return { settle, pending };

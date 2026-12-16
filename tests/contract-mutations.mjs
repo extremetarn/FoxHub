@@ -4,20 +4,20 @@
 // case catches is a rule the cases only seem to cover.
 //
 // Run: node tests/contract-mutations.mjs [path-to-checkout] [path-to-reference-cases] [name-filter]
-// Each mutation runs tests/adapter-contract.test.mjs, and the reference cases through
-// tests/contract/run-reference.mjs when their file is given. A name filter (a regular expression,
+// M and H run the contract suite and optionally the supplied reference cases. S and P run the
+// signal and panel tests respectively. A name filter (a regular expression,
 // such as "H4|H16") runs only the mutations it matches. An anchor that no longer matches
 // exactly once is reported as broken: update it when the code it points at moves.
 // A mutation is one find-and-replace, or a list of them where a rule is kept by two guards at once:
-// taking away one of a pair of redundant guards changes nothing a case could see. While a run is
-// going, the four sources it copies must not change; each run works in its own scratch directory.
+// taking away one of a pair of redundant guards changes nothing a case could see.
 import { cpSync, mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 
 const origin = resolve(process.argv[2] ?? join(import.meta.dirname, '..'));
-const cases = process.argv[3];
+// Child processes run in the scratch checkout, so resolve the caller's path here.
+const cases = process.argv[3] ? resolve(process.argv[3]) : undefined;
 const work = mkdtempSync(join(tmpdir(), 'foxhub-mutation-'));
 const src = join(work, 'src');
 const copy = rel => {
@@ -27,10 +27,12 @@ const copy = rel => {
 };
 for (const name of readdirSync(origin).filter(n => n.endsWith('.mjs'))) copy(name);
 for (const name of ['LICENSE', 'panel', 'tests/fixture.mjs', 'tests/adapter-contract.test.mjs',
+  'tests/adapter-panel.test.mjs', 'tests/agent-signal.test.mjs',
   'tests/contract/call.mjs', 'tests/contract/real-hub.mjs', 'tests/contract/run-reference.mjs',
   'zcode-extension/extension/main.mjs']) copy(name);
 
 const SERVER = 'server.mjs', EXT = 'zcode-extension/extension/main.mjs', HANDOFF = 'handoff.mjs', CARDS = 'cards.mjs';
+const PANEL = 'panel/app.js';
 const PREDICATE = "OR (d.state = 'failed' AND d.updated_at >= ? AND ${EXT_RETRYABLE})";
 const SETTLE_RETRY = "AND state='rejected' AND retry_at IS NOT NULL AND retry_at<=?";
 const SETTLE_LEASE = "state='unknown', error=COALESCE(error,'')||'hand-off-lease-expired'";
@@ -89,7 +91,7 @@ const mutations = [
     ["if (body.state === 'unobservable') fail(400,", "if (false) fail(400,"],
     ["const INSPECTION = ['terminal', 'running', 'inspection_error'];", "const INSPECTION = ['terminal', 'running', 'inspection_error', 'unobservable'];"]]],
   ['H11 with no report the hub claims to be watching (R6)', HANDOFF,
-    "return { state: row.inspection ?? 'unobservable', attempt: row.attempt ?? undefined };", "return { state: row.inspection ?? 'running', attempt: row.attempt ?? undefined };"],
+    "const view = { state: row.inspection ?? 'unobservable'", "const view = { state: row.inspection ?? 'running'"],
   ['H12 an inspection error is recorded as running (R7)', HANDOFF,
     "db.prepare('UPDATE deliveries SET inspection=?, updated_at=? WHERE rowid=?').run(body.state, time(), row.rowid);",
     "db.prepare('UPDATE deliveries SET inspection=?, updated_at=? WHERE rowid=?').run(body.state === 'inspection_error' ? 'running' : body.state, time(), row.rowid);"],
@@ -107,50 +109,93 @@ const mutations = [
   ['H20 a failed delivery is handed out again (R5)', HANDOFF, ...alsoOffers('failed')],
   ['H21 a receipt without in_flight is accepted', HANDOFF,
     "if (body.admission !== 'failed' && ![true, false, 'unknown'].includes(body.in_flight)) fail(400,", "if (false) fail(400,"],
+  // Authenticated declaration and the final check before a host inserts an input.
+  ['S1 rotating the key preserves the old client declaration', CARDS,
+    'if (token || b.enabled===false) handoffClients.delete(id);', 'if (b.enabled===false) handoffClients.delete(id);'],
+  ['S2 a different attempt can pass preflight', HANDOFF, 'row.attempt === attempt &&', ''],
+  ['S3 an expired lease can pass preflight', HANDOFF, 'AND d.updated_at>=?', 'AND ? IS NOT NULL'],
+  ['S4 revoked send authority can pass preflight', HANDOFF, 'view.current = takesHandoffs(get(id)) &&', 'view.current ='],
+  ['S5 deduplication uses the attempt instead of the message id', HANDOFF,
+    'message_id: row.message_id, attempt,', 'message_id: attempt, attempt,'],
+  // The panel must use the current grant and declaration, even during an edit.
+  ['P1 cancelling the switch still saves', PANEL, '&&!confirmHandoff(now))return;', ')confirmHandoff(now);'],
+  ['P2 saving ignores a declaration that expired during editing', PANEL, 'const now=latest(c);', 'const now=c;'],
+  ['P3 a Hub without declarations silently switches the listener', PANEL,
+    '&&now.handoff_recent!==true', '&&now.handoff_recent===false'],
+  ['P4 a new card requires a declaration', PANEL, 'custom&&!fresh&&b.capabilities.send', 'custom&&b.capabilities.send'],
+  ['P5 an existing grant requires another confirmation', PANEL, '&&!now.capabilities?.send&&', '&&'],
+  ['P6 an open sheet shows a stale declaration', PANEL, 'handoffText(latest(c),', 'handoffText(c,'],
+  ['P7 saving a listener asks for plugin authorization', PANEL,
+    'b.capabilities.send&&!now.capabilities?.send', '!now.capabilities?.send'],
 ];
 
-const suites = [
-  ['contract', ['--test', 'tests/adapter-contract.test.mjs']],
-  ...(cases ? [['reference', ['tests/contract/run-reference.mjs', cases]]] : []),
-];
-// Which cases went red. The contract suite reports its own failures; the reference runner prints
-// a table whose second column is the real hub's verdict.
-const caughtBy = (suite, out, status) => {
-  if (suite === 'contract') {
-    const failed = Number(/(?:ℹ|#)\s?fail (\d+)/.exec(out)?.[1] ?? NaN);
-    return failed > 0 ? [...new Set([...out.matchAll(/✖ (contract §[^()\n]+?) \(\d/g)].map(m => m[1].trim()))] : [];
-  }
-  return status ? [...out.matchAll(/^ok\s+FAIL\s+(.*)$/gm)].map(m => m[1].trim()) : [];
+const suites = {
+  contract: ['--test', '--test-reporter=tap', 'tests/adapter-contract.test.mjs'],
+  reference: ['tests/contract/run-reference.mjs', cases],
+  panel: ['--test', '--test-reporter=tap', 'tests/adapter-panel.test.mjs'],
+  signal: ['--test', '--test-reporter=tap', '--test-name-pattern=^(a protocol announcement|preflight checks)', 'tests/agent-signal.test.mjs'],
 };
+const forMutation = name => name.startsWith('P') ? ['panel'] : name.startsWith('S') ? ['signal'] :
+  cases ? ['contract','reference'] : ['contract'];
 
-const lines = [];
+// Compare with a clean run. A missing suite, timeout or broken import cannot detect a mutation.
+function run(suite) {
+  const result = spawnSync(process.execPath, suites[suite], { cwd: src, encoding: 'utf8', timeout: 300000, windowsHide: true });
+  const out = result.stdout ?? '';
+  let total, failed;
+  if (suite === 'reference') {
+    const rows = [...out.matchAll(/^ok\s+(ok|FAIL)\s+(.+)$/gm)];
+    total = rows.length;
+    failed = rows.filter(r => r[1] === 'FAIL').length;
+  } else {
+    const count = key => Number(new RegExp('^# ' + key + ' (\\d+)$', 'm').exec(out)?.[1]);
+    total = count('tests');
+    failed = count('fail');
+    if (count('cancelled') !== 0 || count('pass') + failed !== total) total = 0;
+  }
+  if (result.error || !total || result.status !== (failed ? 1 : 0))
+    throw Error(suite + ' did not complete: ' + (result.error?.message || result.stderr || out).slice(-600));
+  return {total,failed};
+}
+
 const only = process.argv[4] ? new RegExp(process.argv[4], 'i') : null;
 const selected = mutations.filter(([name]) => !only || only.test(name));
 let uncaught = 0, broken = 0;
-for (const [name, file, find, replace] of selected) {
-  for (const rel of [SERVER, EXT, HANDOFF, CARDS]) copy(rel);
-  const path = join(src, file);
-  let text = readFileSync(path, 'utf8');
-  const edits = Array.isArray(find) ? find : [[find, replace]];
-  const counts = edits.map(([from]) => text.split(from).length - 1);
-  if (counts.some(count => count !== 1)) {
-    broken++;
-    lines.push(`?? ${name}: anchor found ${counts.join(' / ')} time(s) in ${file} (expected 1 each)`);
-    continue;
+try {
+  if (!selected.length) throw Error('No matching mutations');
+  const baseline = new Map();
+  for (const suite of new Set(selected.flatMap(([name]) => forMutation(name)))) {
+    const {total,failed} = run(suite);
+    if (failed) throw Error(suite + ' failed before applying any mutations');
+    baseline.set(suite,total);
+    console.log('baseline',suite,total,'passed');
   }
-  for (const [from, to] of edits) text = text.replace(from, () => to);
-  writeFileSync(path, text);
-  const caught = [];
-  for (const [suite, args] of suites) {
-    const run = spawnSync(process.execPath, args, { cwd: src, encoding: 'utf8', timeout: 300000 });
-    const names = caughtBy(suite, (run.stdout || '') + (run.stderr || ''), run.status);
-    if (names.length) caught.push(`${suite} x${names.length}`);
-    if (suite === 'contract' && !(Number(/(?:ℹ|#)\s?pass (\d+)/.exec(run.stdout ?? '')?.[1] ?? NaN) > 0) && !names.length) caught.push('contract did not run');
+  for (const [name, file, find, replace] of selected) {
+    const path = join(src, file);
+    const original = readFileSync(path, 'utf8');
+    let text = original;
+    const edits = Array.isArray(find) ? find : [[find, replace]];
+    const counts = edits.map(([from]) => text.split(from).length - 1);
+    if (counts.some(count => count !== 1)) {
+      broken++;
+      console.log('??', name, 'anchor occurrences in', file, counts);
+      continue;
+    }
+    for (const [from, to] of edits) text = text.replace(from, () => to);
+    writeFileSync(path, text);
+    const caught = [];
+    for (const suite of forMutation(name)) {
+      const {total,failed} = run(suite);
+      if (total !== baseline.get(suite)) throw Error(name + ' changed the number of tests in ' + suite);
+      if (failed) caught.push(suite + ' x' + failed);
+    }
+    writeFileSync(path, original);
+    if (!caught.length) { uncaught++; console.log('NOT CAUGHT', name); }
+    else console.log('caught', name, 'by', caught.join(', '));
   }
-  if (!caught.length) { uncaught++; lines.push(`NOT CAUGHT  ${name}`); }
-  else lines.push(`caught       ${name}\n              by ${caught.join(', ')}`);
+  console.log('\n' + (selected.length - uncaught - broken) + '/' + selected.length + ' caught, ' +
+    uncaught + ' not caught, ' + broken + ' broken anchors');
+  process.exitCode = uncaught + broken ? 1 : 0;
+} finally {
+  rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
-lines.push(`\n${selected.length - uncaught - broken}/${selected.length} caught, ${uncaught} not caught, ${broken} broken anchors`);
-console.log(lines.join('\n'));
-rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-process.exit(uncaught + broken ? 1 : 0);

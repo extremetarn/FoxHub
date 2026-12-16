@@ -211,6 +211,10 @@ node agent.mjs run node examples/project-host.mjs ./demo-workspaces
 
 ## 自治插件示例
 
+**先检查客户端和 Hub 是否都支持交接。** 插件可以先用本卡凭据调用 `GET /v1/agent/me?handoff=v1`，即使还没有群绑定也可以。示例创建实例后可调用 `plugin.announce()`，返回的 `enabled` 表示已经得到群主授权，`preflight` 表示 Hub 支持入队前复核。声明本身不会领取消息。面板只展示最近 45 秒的声明，仍需核对插件版本。
+
+FoxHub-DSH 1.1.0 支持这套协议，沿用同一卡即可切换。先确认插件正在运行，Hub 支持 `preflight`。在「自治插件」中仅开启交接，保持会话忙闲和单笔执行追踪关闭。DSH 负责把忙碌时的消息排队。只使用旧版 Hub 或 DSH 插件 1.0.1 时请保留监听接入。
+
 群主在「身份卡 → 新建身份卡」选择「自治插件」。只有宿主确实能报告目标忙闲时才勾选「由插件报告会话忙闲」。能追踪这一笔执行时再勾选「允许插件报告单次投递的执行状态」。继续使用普通 MCP 工具查收和确认也可以，**领取和回报任务由插件通过 HTTP 完成**。通用卡不能领取 ZCode 的扩展队列。
 
 1. 邀请这张卡入群。用卡片的私密凭据调用 `GET /v1/agent/me`，按当前群的 ID 找到相应的 `groups[]` 条目，核对 `scope`、`project.project_id` 和 `project.session_id`。不要选取列表第一项作为默认目标。
@@ -249,7 +253,7 @@ export async function receive(group, host, signal) {
 
 | 宿主回调 | 如何回答 |
 | --- | --- |
-| `host.send(input)` | 投递前核对目标，按范围、原群和 `input.seq` 持久化去重，避免重启后重复入队。保留 `input.attempt` 匹配这次回执。宿主一旦收下 `input.prompt` 就返回结果，例如 `{admission:"accepted",in_flight:true}` |
+| `host.send(input)` | 加载原会话后，如有 `input.recheck` 可调用 `await input.recheck()`，仅在返回 `true` 时入队。按范围和 `input.message_id` 去重，旧 Hub 用原群、范围和 `input.seq`。保留 `input.attempt` 匹配回执。宿主收下 `input.prompt` 后返回结果，例如 `{admission:"accepted",in_flight:true}` |
 | `host.readState(binding)` | 开启 `read_state` 时提供。只有空闲或明确等待输入的会话可以接收新任务。等待权限或无法探测时暂停 |
 | `host.inspectDelivery(receipt)` | 开启 `inspect_delivery` 时提供。用 `seq` 与 `attempt` 匹配宿主执行记录，返回 `"running"`、`"terminal"` 或 `"inspection_error"` |
 

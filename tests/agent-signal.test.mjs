@@ -159,6 +159,55 @@ test('ready records successful plugin contact without claiming an active listene
   assert.equal(card.listening,false);
 });
 
+test('a protocol announcement is scoped, temporary panel evidence and cannot grant or claim',async t=>{
+  const f=await fixture();
+  t.after(f.close);
+  const {card,token}=await f.make('compat');
+  const view=async()=>(await f.api('/panel-home')).cards.find(c=>c.id===card.id);
+  const announce=()=>f.api('/v1/agent/me?handoff=v1',null,token);
+  assert.equal((await announce()).handoff.preflight,true);
+  assert.equal((await view()).handoff_recent,true);
+  assert.equal((await view()).revision,card.revision);
+  assert.equal((await view()).adapter.transport,'long-poll');
+  const group=await f.create('Compat',{agents:[card.id],omit:['zcode','codex']});
+  const {message}=await f.api('/v1/groups/'+group+'/send',{body:'Still listening',mentions:[card.id]});
+  const {groups}=await announce();
+  const scope_session=groups[0].scope;
+  await f.api('/v1/agent/ready',{scope_session},token,409);
+  assert.equal((await f.api('/v1/agent/wait?scope_session='+scope_session+'&timeout=0',null,token)).messages[0].seq,message.seq);
+  const updated=await f.api('/panel-card',{...card,rotate:true,wake:true});
+  await f.api('/v1/agent/me?handoff=other',null,updated.token);
+  assert.equal((await view()).handoff_recent,false);
+});
+
+test('preflight checks binding, live lease, exact attempt and ACK without changing any delivery',async t=>{
+  const {f,api,scope,send,ready,delivery,result,card}=await plugin(t);
+  const seq=await send();
+  const [item]=await ready();
+  const url='inspect?scope_session='+scope+'&seq='+seq;
+  const current=async()=> (await api(url+'&attempt='+item.attempt)).current;
+  const before=delivery(seq);
+  assert.equal(item.message_id,f.db.prepare('SELECT id FROM messages WHERE seq=?').get(seq).id);
+  assert.equal('current' in await api(url),false);
+  assert.equal(await current(),true);
+  assert.equal((await api(url+'&attempt=wrong')).current,false);
+  await api(url+'&attempt=',null,400);
+  await api(url+'&attempt=one&attempt=two',null,400);
+  assert.deepEqual(delivery(seq),before);
+  const touch=f.db.prepare('UPDATE deliveries SET updated_at=? WHERE message_seq=?');
+  touch.run('2000-01-01T00:00:00.000Z',seq);
+  assert.equal(await current(),false);
+  assert.equal(delivery(seq).state,'handed');
+  touch.run(before.updated_at,seq);
+  await api('ack',{scope_session:scope,seq});
+  assert.equal(await current(),false);
+  assert.equal((await result(item,'accepted')).recorded,false);
+  const second=await send();
+  const [next]=await ready();
+  await f.api('/panel-card',{...card,capabilities:{}});
+  assert.equal((await api('inspect?scope_session='+scope+'&seq='+second+'&attempt='+next.attempt)).current,false);
+});
+
 for(const endpoint of ['result','inspect','inspect?']){
   test(endpoint+' records plugin contact even without a preceding me or ready on this server',async t=>{
     const {f,scope,api,view,send}=await plugin(t);

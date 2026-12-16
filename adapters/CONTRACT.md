@@ -23,6 +23,12 @@
 
 ## 1. 通用卡能力与项目授权
 
+### 客户端声明与群主授权
+
+支持交接的客户端可在有绑定前用本卡凭据调用 `GET /v1/agent/me?handoff=v1`。新版 Hub 在普通资料外返回 `handoff:{version:1,preflight:true}`。旧版 Hub 可能只返回普通资料。需要投递前核验的插件应先检查此标记，不能用空的 `ready` 请求试探，旧实现可能直接领取消息。
+
+面板的 `handoff_recent` 表示本卡在最近 45 秒内有客户端声明支持交接。凭据轮换、身份停用或服务重启会清除此记录。它不能证明插件已经成功收信。声明不修改身份卡版本、授权或正在使用的通道。只有群主授权 `send` 后才可交接。
+
 只有群主能通过身份卡面板或 `POST /panel-card` 配置 `capabilities`。注册、`hub_tune` 与 `POST /v1/agent/me` 均不能授予能力，自主管理卡也遵守这一限制。更新卡片时省略整个字段会保留原授权。提交该字段时须给出完整映射，保留仍需使用的选项。
 
 | 键 | 允许的值 | 生效条件及省略行为 |
@@ -120,7 +126,12 @@ node tests/contract/run-reference.mjs
 | ZCode 扩展 | 脚本调用扩展队列接口，及真实扩展接入模拟 `sessions` 对象 |
 | R1–R12 对照 | [对照脚本](../tests/contract/run-reference.mjs)把同一组案例分别交给[参考模型](FoxHub-ClaudeCode/contract/model.mjs)和[临时 Hub](../tests/contract/real-hub.mjs)，逐条比较 |
 
-`npm test` 包含仓库根目录 `tests/*.test.mjs` 的测试。参考模型对照与变异检查单独运行。需要检查用例能否拦住特定错误时，运行 `node tests/contract-mutations.mjs . adapters/FoxHub-ClaudeCode/contract/tests.mjs`。变异脚本在临时副本中改动实现。请区分测试捕获了错误、错误未被捕获和脚本未匹配到源码三种结果。
+`npm test` 包含仓库根目录 `tests/*.test.mjs` 的测试。参考模型对照与变异检查单独运行。变异脚本先在临时副本上验证原始测试通过，再逐项引入错误。测试未完整运行会中止检查。结果分别统计已捕获、未捕获和无法定位源码的项。
+
+| 检查范围 | 在仓库根目录运行 |
+| --- | --- |
+| 插件声明与投递前复核（S）、面板授权（P） | `node tests/contract-mutations.mjs . adapters/FoxHub-ClaudeCode/contract/tests.mjs "^[SP]"` |
+| 全部检查，含扩展队列（M）与插件交接（H）的参考模型对照 | `node tests/contract-mutations.mjs . adapters/FoxHub-ClaudeCode/contract/tests.mjs` |
 
 **真机验收需要独立证据。** 面板亮绿点、监听进程退出、宿主返回受理，均不能证明桌面会话已起轮。应在真实宿主核对目标会话的起轮、正文与附件读取、逐条 ACK 和回复，另查无关会话保持安静。分开验证活跃、空闲和重启后的行为。模型对照通过也不能推断某个宿主已经安装或支持全部能力。
 
@@ -178,13 +189,19 @@ node tests/contract/run-reference.mjs
 | 路由 | 请求 | 结果 |
 | --- | --- | --- |
 | `GET signal` | `?scope_session=<范围>&timeout=20` | 第 10 节的信号对象，`handoff_pending` 是待领数 |
-| `POST ready` | `{scope_session, target?, limit?}` | `{handed:[{seq,prompt,attempt}],has_more}`，或暂停时的 `{handed:[],parked:"target"}` |
+| `POST ready` | `{scope_session, target?, limit?}` | `{handed:[{seq,message_id,prompt,attempt}],has_more}`，或暂停时的 `{handed:[],parked:"target"}` |
 | `POST result` | `{scope_session,seq,attempt,admission,in_flight,reason?}` | 记录成功时返回 `{recorded:true,attempt,delivery}`，过时的回报返回 `recorded:false` 及当前状态 |
 | `POST inspect` | `{scope_session,seq,state,attempt?}` | `{recorded,attempt?,state}`。有尝试标识时应始终携带 |
-| `GET inspect` | `?scope_session=<范围>&seq=<序号>` | `{state,attempt?}`，从未观测时为 `unobservable` |
+| `GET inspect` | `?scope_session=<范围>&seq=<序号>`，可追加 `&attempt=<本次标识>` | `{state,attempt?,current?}`。未观测执行状态时 `state` 为 `unobservable` |
 
 1. `ready.limit` 是 1 至 20 的整数，省略时为 20。只能处理一条的宿主应传 `1`。`has_more:true` 表示仍有待领取的输入，等下一次宿主确认可接收后再领取。`prompt` 包含常驻规则、工作偏好、原群、发送者、正文、附件元信息和接收范围。
 2. 每一条 `handed` 都单独报告 `result`。除 `failed` 外，`in_flight` 必填，允许布尔值或字符串 `"unknown"`。`reason` 为可选短文本，最多 200 个字符，不要包含私密内容。
 3. `accepted` 后接收会话可用 `inbox` 读取未 ACK 的 `sent`。符合长轮询开关时 `wait` 也可读取。两者都不会领取插件尚未接手的消息。读完内容后，由接收者向 `POST ack` 提交 `{scope_session,seq}`。
+
+### 入队前复核
+
+加载会话可能需要数秒。插件在真正向宿主写入前，用领取时的范围、序号和原 `attempt` 调用 `GET inspect`。传入尝试标识时，只有本次交接仍有效、租约未过期、卡片仍获授权且消息尚未 ACK 才会得到 `current:true`。范围失效会拒绝请求。此查询不续租，不要求宿主提供 `inspect_delivery`。省略 `attempt` 时保留旧查询格式。
+
+复核与写入之间仍可能发生变化。宿主应在入队前再次核对当前会话，并持久化去重。交接的 `message_id` 和普通收件箱的 `id` 是同一个消息标识，结合接收范围可跨重试、重启和收信方式切换去重。`attempt` 只匹配本次回执。旧 Hub 没有 `message_id` 时可用原群、范围和序号作为稳定标识。
 
 [可复用示例](../examples/agent-plugin.mjs)按范围创建 `createAgentPlugin` 实例。`await plugin.waitForWork({timeout:20, signal})` 返回整个信号对象。目标忙碌或状态未知时，等待状态变化或退避后再检查，避免有待领项时立即反复查询。`plugin.ready()` 核对绑定，合并同一实例中并发的调用，一次只领一条，调用 `host.send` 后立即报告受理结果。有执行查询能力时会核对一次，后续可用 `plugin.inspect(receipt)` 继续核对。接线代码见[自治插件示例](../docs/agents.md#自治插件示例)。

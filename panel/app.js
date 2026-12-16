@@ -338,7 +338,9 @@ async function refreshGroups(prefer){
      c.id!==cards[i].id||c.revision!==cards[i].revision||c.avatar!==cards[i].avatar||c.name!==cards[i].name);
    const changed=identityChanged||extension!==data.extension||JSON.stringify(groups)!==JSON.stringify(data.groups);
    ({cards,groups,connector,extension,appearance}=data);
-   if($('sheet').open&&$('addCard'))refreshCardDetails();
+   // An open sheet shows the cards as they are now: the details of a listed card, and the hand-off
+   // state of a card that is about to be authorized.
+   if($('sheet').open)refreshCardDetails();
    nodeExecutable = data.node_executable || 'node';
    document.documentElement.classList.toggle('still',!appearance.motion);
    $('scene').style.backgroundImage=`url("${imageURL(appearance.wallpaper)}")`;
@@ -413,7 +415,26 @@ function deliveryLabel(c){
  if(c.capabilities?.send)return transports['hand-off'];
  return !c.wake?'主动拉取':c.access==='zcode'?'扩展队列':'原生唤醒';
 }
+// The panel keeps polling the Hub while a sheet is open. The card as it is now knows more than the
+// row the sheet was opened from does.
+const latest=c=>cards.find(x=>x.id===c?.id)||c;
+// handoff_recent is the Hub's note that a client using this card's key said it takes hand-offs in the
+// last 45 seconds. It is the plugin's own statement: no authorization and no proof that a message
+// arrived. A Hub that does not report it leaves the field out, and a card without a key has none.
+function handoffText(c,{fresh,plugin}){
+ if(!plugin)return '';
+ if(fresh)return '新卡保存后才有密钥，插件之后才会声明支持交接，现在没有声明是正常的。';
+ const granted=!!c.capabilities?.send,lead=granted?'已授权交接，':'';
+ if(c.handoff_recent===true)return lead+'近 45 秒内有插件用本卡密钥声明支持交接。'
+   +(granted?'这是插件自己的声明，不代表消息已送达。':'这是插件自己的声明，不是授权，也不代表消息已送达。');
+ if(c.handoff_recent===false)return lead+'近 45 秒内没有插件用本卡密钥声明支持交接：它可能没在运行，'
+   +'或仍是只支持 /wait 与 /inbox 的旧版，例如 FoxHub-DSH 1.0.1。';
+ return (granted?'已授权交接。':'')+'当前 Hub 不报告插件的交接声明，无法确认插件是否支持 /ready 与 /result。';
+}
+// How the open sheet shows the hand-off state of the card it edits. Every sheet starts without one.
+let handoffView=null;
 function sheet(title,html){
+ handoffView=null;
  $('sheetTitle').textContent=title;$('content').innerHTML=html;$('error').textContent='';
  if(!$('sheet').open)$('sheet').showModal();$('sheet').scrollTop=0;
 }
@@ -421,6 +442,10 @@ function action(id,fn){
  const el=$(id);
  el.onclick=async()=>{el.disabled=true;$('error').textContent='';try{await fn();}catch(e){$('error').textContent=e.message;}finally{el.disabled=false;}};
 }
+// The owner decides this one themselves: cancelling leaves the sheet and everything typed in it as it is.
+const confirmHandoff=c=>confirm((c.handoff_recent===false?'近 45 秒内没有看到':'当前 Hub 不报告交接声明，无法确认')+'「'+c.name+'」的插件声明支持交接。\n\n'
+  +'请确认正在运行的插件已实现 /v1/agent/ready 领取和 /v1/agent/result 回报。只支持 /wait 或 /inbox 的旧版插件（如 FoxHub-DSH 1.0.1）授权后领不到新消息。\n\n'
+  +'确定已支持，保存并授权？');
 $('closeSheet').onclick=()=>$('sheet').close();
 function selfSetup(){
  const slot=crypto.randomUUID();
@@ -447,6 +472,7 @@ function refreshCardDetails(){
    const c=cards.find(c=>c.id===el.dataset.edit);
    if(c)el.querySelector('.accessDetail').textContent=cardDetails(c);
  }
+ handoffView?.();
 }
 function cardRow(c){
  const assistant=c.id!=='owner';
@@ -490,6 +516,7 @@ function adapterFields(c){
      <option value="plugin">自治插件 · ready / result</option>
    </select>
    <p class="note" id="adapterHint" aria-live="polite"></p>
+   <p class="note" id="handoffState" aria-live="polite" hidden></p>
    <div id="pluginOptions" class="capOptions" hidden>
      <small>${esc(pluginSignalHint)}</small>
      <label><input type="checkbox" id="readState"> 由插件报告会话忙闲</label>
@@ -509,14 +536,22 @@ function adapterEditor(c){
  $('inspectDelivery').checked=!!capabilities.inspect_delivery;
  let selectedAccess=!!c;
  access.onchange=()=>{selectedAccess=true;};
+ // Shown with the kind that needs it, and again whenever the poll brings a newer card.
+ const showHandoff=()=>{
+  const note=$('handoffState');
+  note.hidden=kind.value!=='plugin';
+  note.textContent=handoffText(latest(c),{fresh:!c,plugin:kind.value==='plugin'});
+ };
+ handoffView=showHandoff;
  kind.onchange=()=>{
    const plugin=kind.value==='plugin';
    if(!selectedAccess)access.value=plugin?'http':'mcp';
    $('pluginOptions').hidden=!plugin;
    $('signalFields').hidden=plugin;
    $('adapterHint').textContent=plugin?
-     '仅供支持 /ready 领取和 /result 回报的插件。保存即授权 send，现有 DSH 等仅用 /wait 或 /inbox 的客户端将无法领取新消息。':
-     '通过 /wait 或 /inbox 收信时选此项。现有 DSH 插件、Claude Code 和 Antigravity（AGY）均使用这一方式。';
+     '保存即授权插件用 /ready 领取、/result 回报。只支持 /wait 或 /inbox 的旧插件将收不到新消息。':
+     '通过 /wait 或 /inbox 收信时选此项。FoxHub-DSH 1.0.1、Claude Code 和 Antigravity（AGY）均使用这一方式。';
+   showHandoff();
  };
  kind.onchange();
 }
@@ -607,6 +642,11 @@ function editCard(c){
    if(custom)b.capabilities=cardCapabilities(c);
    if(custom && b.project_source==='published' && c?.project_source!=='published' && !b.self_managed)
      throw Error('请先允许 Agent 自主管理，提交项目清单后可再次锁定。');
+   // Handing a listener's card to a plugin ends what that listener was receiving. When the Hub has not
+   // seen the plugin say it takes hand-offs, the owner is the one who says it does. A new card has no
+   // listener to end, and a card already handed off changes no authorization.
+   const now=latest(c);
+   if(custom&&!fresh&&b.capabilities.send&&!now.capabilities?.send&&now.handoff_recent!==true&&!confirmHandoff(now))return;
    const r=await api('/panel-card',b);
    await refreshGroups();
    if(r.token)instructions(r.card,r.token);else listCards();

@@ -68,8 +68,14 @@ export function createAgentPlugin({url, token, scope_session, project_id, sessio
     return s;
   }
 
+  async function announce() {
+    const {card,handoff} = await api('me?handoff=v1');
+    return {enabled:card.adapter?.transport === 'hand-off' && !!card.capabilities?.send,
+      preflight:handoff?.preflight === true};
+  }
+
   async function resolveBinding() {
-    const {card,groups} = await api('me');
+    const {card,groups,handoff} = await api('me?handoff=v1');
     if (card.adapter?.transport !== 'hand-off' || !card.capabilities?.send)
       throw Error('An owner-enabled plugin card with single-item hand-off is required');
     const group = groups.find(g => g.scope === scope_session);
@@ -77,7 +83,7 @@ export function createAgentPlugin({url, token, scope_session, project_id, sessio
         (group.project?.session_id ?? null) !== (session_id ?? null))
       throw Error('This scope is not bound to the current project and session');
     const binding = {group_id:group.group_id, scope_session, project_id, session_id};
-    return {binding, capabilities:card.capabilities};
+    return {binding, capabilities:card.capabilities, preflight:handoff?.preflight === true};
   }
 
   // Check this exact operation. Never infer completion from an idle session.
@@ -105,18 +111,29 @@ export function createAgentPlugin({url, token, scope_session, project_id, sessio
     }
     const {handed,has_more,parked} = await api('ready', {target,limit:1});
     if (!handed.length) return {parked:parked ?? 'empty'};
-    const [{seq,attempt,prompt}] = handed;
+    const [{seq,attempt,prompt,message_id}] = handed;
+    // A host which loads the session asynchronously can call recheck again
+    // immediately before insertion. Older Hubs do not offer that check.
+    const recheck = context.preflight ? async () => {
+      const status = await api('inspect?' + new URLSearchParams({scope_session,seq,attempt}));
+      return status.attempt === attempt && status.current === true;
+    } : undefined;
     let admission = 'unknown', in_flight = 'unknown';
+    let started = false;
     try {
+      if (recheck && !await recheck()) return {seq,attempt,parked:'stale'};
       // Return the admission immediately, without waiting for the run to finish.
-      const r = await invoke('send', {...binding,seq,attempt,prompt});
+      started = true;
+      const r = await invoke('send', {...binding,seq,attempt,prompt,message_id,recheck});
       if ((r.attempt === undefined || r.attempt === attempt) &&
           (r.seq === undefined || r.seq === seq) &&
           ['accepted','rejected','failed','unknown'].includes(r.admission)) {
         admission = r.admission;
         if (typeof r.in_flight === 'boolean') in_flight = r.in_flight;
       }
-    } catch { /* A thrown error gives no proof of rejection. */ }
+    } catch {
+      if (!started) { admission = 'rejected'; in_flight = false; }
+    }
     // Never send again on a lost receipt. Only the Hub issues new attempts.
     const result = await api('result', {seq,attempt,admission,in_flight});
     const state = result.delivery?.state ?? result.state;
@@ -127,6 +144,7 @@ export function createAgentPlugin({url, token, scope_session, project_id, sessio
 
   let pending;
   return {
+    announce,
     waitForWork,
     ready() { return pending ??= once().finally(() => { pending = undefined; }); },
     async inspect(receipt) { return observe(await resolveBinding(), receipt); }
