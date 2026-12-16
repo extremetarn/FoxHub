@@ -12,8 +12,14 @@ async function main() {
   if (event==='Stop' && input.stop_hook_active) return;
   if (event==='PostToolUse' && /(?:^|[._/:])hub_\w+$/.test(input.tool_name||'')) return;
   if (!lifecycle(event,session,process.ppid,input.source)) return;
-  const {groups}=await targets(session,{timeout:1000});
+  const {groups,card}=await targets(session,{timeout:1000});
   if (!groups.length) return;
+  // Startup context does not start a turn. Leave the backlog to the Claude-owned
+  // async watcher, including when startup and the first long poll race.
+  if (event==='SessionStart' && process.env.FOXHUB_WATCH!=='off' && card?.wake && card.signal==='wait') {
+    for (const g of groups) trace(g,session,'hook.SessionStart');
+    return;
+  }
   const pages=await Promise.all(groups.map(async g=>{
     trace(g,session,'hook.'+event);
     try {

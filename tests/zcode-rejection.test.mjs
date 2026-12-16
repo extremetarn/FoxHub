@@ -383,6 +383,42 @@ test('the extension retries a rejected send as the same batch and waits only for
   }
 });
 
+test('opening an unloaded ZCode session leaves delivery to a new checked attempt and ACK to the recipient',async()=>{
+  const f=await fixture(),prev=process.env.FOXHUB_STATE;
+  process.env.FOXHUB_STATE=f.dir;
+  const ext=await import(new URL('../zcode-extension/extension/main.mjs',import.meta.url).href+'?hub=cold');
+  try {
+    const b=await bridge(f,'Cold'),events=[],refs=[],attempts=[];
+    const seq=(await b.send('Return to this conversation')).message.seq;
+    await ext.activate({sessions:{
+      listSessions:async()=>({sessions:[{session:{sessionId:'other'}},{session:{sessionId:b.session}}]}),
+      readSession:async({session})=>{events.push('read');refs.push(session.sessionId);return {status:'idle'};},
+      openSession:async({session})=>{events.push('open');refs.push(session.sessionId);return {status:'opened'};},
+      sendToSession:async({session})=>{
+        events.push('send');refs.push(session.sessionId);attempts.push(b.row(seq).attempt);
+        return attempts.length===1?{admission:'rejected',delivery:'none',reason:'proto.sessionNotFound'}:
+          {admission:'accepted',delivery:'start_now'};
+      },
+    }});
+    await until(()=>b.row(seq).state==='rejected');
+    assert.match(b.row(seq).error,/proto_sessionnotfound_open_shown/);
+    assert.deepEqual(events,['read','send','open']);
+    assert.ok(b.row(seq).retry_at);
+    await until(()=>b.row(seq).state==='sent');
+    assert.deepEqual(events,['read','send','open','read','send']);
+    assert.ok(refs.every(ref=>ref===b.session));
+    assert.ok(attempts.every(attempt=>TOKEN.test(attempt)));
+    assert.notEqual(attempts[0],attempts[1]);
+    assert.equal(f.db.prepare('SELECT acked_by FROM messages WHERE seq=?').get(seq).acked_by,'');
+  } finally {
+    const loop=ext.deactivate();
+    f.close();
+    await loop;
+    if(prev===undefined)delete process.env.FOXHUB_STATE;
+    else process.env.FOXHUB_STATE=prev;
+  }
+});
+
 test('the extension resends a receipt until the hub takes it, in the shape that hub accepts',async()=>{
   const dir=mkdtempSync(join(tmpdir(),'foxhub-shape-'));
   const seen=[],queue=[];
@@ -479,6 +515,12 @@ test('the panel names a rejected ZCode delivery by what the hub will still do ab
     let markup=html({role:'zcode',state:'rejected',retry:'scheduled',transport:'extension:none',error:'EXT:admission=rejected reason=initial_execution_was_not_admitted'});
     assert.match(markup,/zcode 暂未接收 · 自动重试/);
     assert.match(markup,quiet);
+    for(const [reason,label] of [['shown','等待原会话加载'],['unavailable_renderer','原会话未打开']]){
+      const cold=html({role:'zcode',state:'rejected',retry:'scheduled',transport:'extension:none',
+        error:'EXT:admission=rejected reason=proto_sessionnotfound_open_'+reason});
+      assert.ok(cold.includes('zcode '+label+' · 自动重试'));
+      assert.doesNotMatch(cold,/已送达|已读/);
+    }
     assert.match(markup,/title="暂未接收 · 自动重试 · extension:none · EXT:admission=rejected reason=initial_execution_was_not_admitted"/);
     markup=html({role:'zcode',state:'rejected',retry:'stopped',transport:'extension:none',error:null});
     assert.match(markup,/zcode 暂未接收 · 已停止重试/);

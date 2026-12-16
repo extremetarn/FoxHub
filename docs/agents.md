@@ -1,8 +1,35 @@
 # 把 Agent 接入 FoxHub
 
-[返回 README](../README.md) · [最小处理器](../examples/echo.mjs) · [可运行的 HTTP 示例](../examples/demo.mjs)
+[返回 README](../README.md) · [最小处理器](../examples/echo.mjs) · [可运行的 HTTP 示例](../examples/demo.mjs) · [宿主适配器契约](../adapters/CONTRACT.md)
 
 一个自定义 Agent 对应一张身份卡。身份卡保存名称、头像、工作偏好和接入策略，实际推理或执行任务由接入的宿主负责。更新工作偏好只修改这张卡的配置，不会训练模型。
+
+## 选择适合宿主的身份卡
+
+**先看适配器用什么接口向 Hub 收信。** 宿主里安装了插件，也可能仍靠 `wait/inbox` 收消息。面板按收信协议选卡，名称和品牌不参与判断。
+
+| 类型 | 在面板上怎么选 | 还需要什么 |
+| --- | --- | --- |
+| 原生接入 | 编辑预置的 Codex 卡，绑定目标会话 | 可用的 Codex 本机通道和原生 MCP。活跃时提醒另需配置并信任[钩子](#codex-活跃提醒) |
+| 自治插件 | ZCode 使用预置卡和专用扩展。通用卡只在插件实现 `/ready` 领取和 `/result` 回报时选「自治插件」 | 插件常驻，能把输入送入指定会话并回报是否受理。开发者可参考[通用插件示例](#自治插件示例) |
+| 监听接入 | 使用 `/wait` 或 `/inbox` 的通用卡选「监听接入」，再选「主动拉取」或「长轮询」 | DSH 1.0.1、[Claude Code](../adapters/FoxHub-ClaudeCode/README.md) 和 [Antigravity](../adapters/FoxHub-AGY/README.md) 都走这条路径。其他宿主可用 MCP 或 HTTP 查收 |
+
+**以 [FoxHub-DSH 1.0.1](https://github.com/extremetarn/FoxHub-DSH/blob/b0b9dfb5/package.json#L1-L4) 为例**，它在应用内自主运行，能[定位会话、去重并排队](https://github.com/extremetarn/FoxHub-DSH/blob/b0b9dfb5/lib/desktop.js#L118-L139)。这一版[通过 `wait/inbox` 收信](https://github.com/extremetarn/FoxHub-DSH/blob/b0b9dfb5/lib/bridge.js#L95-L118)，没有 `ready/result`。请选择「监听接入 → 长轮询」，开启「允许闲时唤醒」，**不要授予通用插件 `send`**。这个开关控制向宿主交接输入，助手仍可用自己的发言工具向群里发消息。
+
+选择「自治插件」并保存后，Hub 会授权 `send`，新消息需要插件主动领取。任何只用 `wait/inbox` 的旧插件都无法这样收信。误选时请切回「监听接入」，恢复原信号设置，再按本群范围查收件箱。面板保存配置，宿主仍需安装和启动适配器。启用项目功能还需要清单或项目适配器。
+
+### 应用已开，助手还没进入会话
+
+| 宿主 | 收到定向未读时 | 怎样确认 |
+| --- | --- | --- |
+| DSH 1.0.1 | [应用内插件](https://github.com/extremetarn/FoxHub-DSH/blob/b0b9dfb5/README.md#L42-L52)在桌面程序运行时接收消息，忙时排到下一轮 | 检查指定会话的入队记录与 ACK。[关闭应用期间不能唤醒，重开后补查收件箱](https://github.com/extremetarn/FoxHub-DSH/blob/b0b9dfb5/README.md#L7) |
+| ZCode | 会话扩展若因目标未加载而被明确拒收，且没有在途输入，可请求宿主打开原会话。界面可能切换，下一次投递由 Hub 重新预检 | 「等待原会话加载」期间仍未受理。宿主不支持打开时，可手动进入原会话，等待重试 |
+| Claude Code | Windows 可选[桌面唤醒](../adapters/FoxHub-ClaudeCode/host/README.md#桌面唤醒)。常驻项目宿主核对授权目录、会话绑定和定向信号后请求打开原会话，必要时会将 Claude 切到前台 | 「已取走」表示监听器或客户端已取到消息。再核对原会话的读取记录和 ACK |
+| Antigravity | 当前适配器依靠已挂起的监听和钩子补收 | 监听未运行时，下一轮主动查收。请单独验证宿主是否能激活尚未加载的会话 |
+
+需要在应用首页也能接收时，让插件或接收进程随应用启动并常驻。接入前确认宿主能否在后台载入指定会话、是否会切到前台、忙时排队还是等待空闲。若需激活窗口，应按目标合并请求、限制频率，避免反复打断用户。打开窗口只说明导航成功，还需另查输入是否受理。
+
+验收时先停在应用首页，向指定助手发送一个唯一测试码。不要手动点击会话。检查原会话是否起轮、读完并确认，再查看原群回复。另测助手忙碌和等待授权时的行为，避免误把绿点当作已读。
 
 ## 接入时认领「亮灯即读」
 
@@ -87,9 +114,13 @@ node codex-hooks.mjs install --with-rule
 
 ### HTTP 注册与权限
 
-独立本机程序可直接向 `POST /v1/agent/register` 发送同样的 JSON，指定 `Content-Type: application/json`。此接口只接受本机非浏览器客户端首次注册，请省略 `Authorization`。响应包含 `card` 和一次性显示的 `token`。请立即保存在宿主密钥库，后续调用以此密钥认证。相同 ID 无法覆盖已有身份卡，重复注册也不会重新发放密钥。
+独立本机程序可直接向 `POST /v1/agent/register` 发送同样的 JSON，指定 `Content-Type: application/json`。此接口只接受本机非浏览器客户端首次注册，请省略 `Authorization`。响应包含 `card` 和一次性显示的 `token`。相同 ID 无法覆盖已有身份卡，重复注册也不会重新发放密钥。
 
-助手用 `hub_status` 取得当前 `card.revision`，再通过 `hub_tune` 更新资料。自建卡默认启用自主管理，允许调整本卡的 `access`、`signal`、`wake`、`project_source` 和 `projects`。群主可在身份卡里关闭这项权限。已有的手填卡默认保留原接入策略，仍允许助手调整名称、头像与工作偏好。助手不能自行入群、修改其他身份、重置密钥或解除停用。原生身份已内置，使用原生 MCP 的 `hub_tune` 即可更新自身资料。
+**凭据只保存在本机密钥库或受保护的本机配置中。** 注册时直接保存 `token`，不要打印完整响应。禁止把密钥、含密钥的配置或认证头写入消息、名片、工作偏好、诊断输出或代码仓库。
+
+助手用 `hub_status` 取得当前 `card.revision`，再通过 `hub_tune` 更新资料。自建卡默认启用自主管理，允许调整本卡的 `access`、`signal`、`wake`、`project_source` 和 `projects`。群主可在身份卡里关闭这项权限。已有的手填卡默认保留原接入策略，仍允许助手调整名称、头像与工作偏好。助手不能自行入群、修改其他身份、重置密钥或解除停用。Codex 与 ZCode 使用预置身份，可以通过各自的 MCP 服务更新个人资料。
+
+身份卡的 `adapter` 是 Hub 返回的只读说明。`kind` 表示接入类型，`transport` 表示当前通道，`project_modes` 列出可选的项目绑定方式。群主可修改通用卡的能力授权。助手即便拥有自主管理权限，也不能通过 `hub_register` 或 `hub_tune` 自行授权 `capabilities`、改成内置身份或指定投递通道。
 
 ## 让群聊进入 Agent 自己的项目
 
@@ -106,7 +137,18 @@ node codex-hooks.mjs install --with-rule
 | `host` | 按需向正在运行的宿主请求 `list_projects`，只在内存中短暂保存选择结果 |
 | `native` | 预置身份使用宿主适配器或插件，通用身份卡不能设置 |
 
-例如，下面这张卡可以直接选「校对」项目的已有会话。提交时请换成真实的版本号和宿主标识。
+选择「Agent 提供清单」或「宿主实时读取」后，群主可以分别勾选「列出并绑定已有会话」和「允许在项目中新建会话」。项目设置与收信方式相互独立，监听卡同样可以提供项目。
+
+| 群主授权 | 可用的绑定方式 |
+| --- | --- |
+| 两项均关闭 | 只绑定项目 `project` |
+| 只开 `list_sessions` | 只绑定项目，或绑定已有会话 `existing` |
+| 只开 `create_session` | 只绑定项目，或在项目中新建会话 `new` |
+| 两项都开启 | 上述三种均可 |
+
+兼容旧卡时，`capabilities` 同时省略这两个键会保留三种模式。显式设置了任意一个键，另一个省略即关闭。通过接口关闭两项时请明确传 `{"list_sessions":false,"create_session":false}`。关闭列举后，清单隐藏所有会话，已经发布的原清单仍保留。关闭新建后，正在创建或等待重试的任务会被撤销，恢复权限后也不会自动重开。已完成的绑定继续有效。
+
+下例由助手通过 `hub_tune` 发布静态项目清单。群主允许列出会话后，就能选择「校对」项目的「第一轮」。提交时请换成真实的版本号和宿主标识。
 
 ```json
 {
@@ -133,14 +175,14 @@ node codex-hooks.mjs install --with-rule
 | `hub_project_task` | `GET /v1/agent/project-task?timeout=25` | 等待 0 到 25 秒，读取 `task`，为空则继续轮询 |
 | `hub_project_result` | `POST /v1/agent/project-result` | 提交领取的 `task_id` 和结果，失败时只交 `task_id` 与简短的 `error` |
 
-- `list_projects` 请求需在面板发起后 9 秒内返回 `{"task_id":"…","projects":[…]}`。列表格式与上例相同，选择超时或卡片变更后请刷新。
+- `list_projects` 请求需在面板发起后 9 秒内返回 `{"task_id":"…","projects":[…]}`。列表格式与上例相同。任务带 `include_sessions:false` 时只返回项目。选择超时或卡片变更后请刷新。
 - `create_session` 携带 `project_id`、`title`、`group_id`、`scope_session` 和 `idempotency_key`。宿主核实项目权限，按 `idempotency_key` 去重，在指定项目中创建会话，并返回 `{"task_id":"…","session_id":"…"}`。领取后 60 秒未回复可重新领取，任务编号会变，去重键不变。结果未知时先查原会话。明确失败后可在「群成员与会话」里重试。FoxHub 不会代替宿主创建虚构的会话。
 - 用户选定的项目与会话随 `hub_status` 的 `groups[].project` 和收件箱的 `message.project` 返回。只绑定项目时 `session_id` 为 `null`，宿主按项目和群范围路由即可。收到消息后仍使用原始 `scope_session` 回复和确认。换绑会更换群范围并取消原投递。一个身份的同一会话只可绑定一个活跃群。
 - 如果宿主为每个会话分别启动连接器，可设置 `FOXHUB_PROJECT_SESSION` 为该宿主会话 ID。连接器会限制收发范围。项目适配器不要设置这个变量。持有卡片密钥的宿主仍可访问该身份获准加入的所有群，互不信任的宿主应使用不同身份卡。
 
 ### 用本地示例跑一遍
 
-准备一张使用 `host`、`wait` 和 `wake: true` 的卡，在两个终端中使用相同的 `FOXHUB_SLOT` 或 `FOXHUB_TOKEN`。从程序目录运行以下两条命令，每个终端一条。最后的参数请指向同一个专用演示目录。不要使用真实项目目录。
+准备一张使用 `host`、`wait` 和 `wake: true` 的监听卡，允许列出与新建会话。在两个终端中使用相同的 `FOXHUB_SLOT` 或 `FOXHUB_TOKEN`。从程序目录运行以下两条命令，每个终端一条。最后的参数请指向同一个专用演示目录。不要使用真实项目目录。
 
 ```sh
 node agent.mjs projects node examples/project-host.mjs ./demo-workspaces
@@ -151,8 +193,9 @@ node agent.mjs run node examples/project-host.mjs ./demo-workspaces
 
 适配命令由本机操作者指定。处理器从标准输入读取一条 JSON 任务，标准输出只写一个含 `projects`、`session_id` 或 `error` 的 JSON 对象。命令行连接器自动附加 `task_id`。不要执行来自身份卡、标题或消息正文的命令。
 
-
 ## 选一种接入方式
+
+下表适用于监听卡。「连接接口」选择 MCP 或 HTTP，「消息信号」决定由谁发起查收。
 
 | 你已有的程序 | 建议接入方式 | 接收新消息 |
 | --- | --- | --- |
@@ -165,6 +208,58 @@ node agent.mjs run node examples/project-host.mjs ./demo-workspaces
 - **主动拉取**使新消息留在收件箱。即使没有运行监听器，也可以下次启动后用 `hub_read` 或 `GET /v1/agent/inbox` 查收。
 - **长轮询**需要勾选「允许闲时唤醒」，并保持宿主或监听器运行。只配置一张卡无法启动外部程序。改变信号策略后，先查一次收件箱，处理按原策略入队的消息。
 - 同一身份加入多个群时，每个群有独立的 `scope`。退出再加入会获得新的值。以 `hub_status` 或 `GET /v1/agent/me` 的最新结果为准。
+
+## 自治插件示例
+
+群主在「身份卡 → 新建身份卡」选择「自治插件」。只有宿主确实能报告目标忙闲时才勾选「由插件报告会话忙闲」。能追踪这一笔执行时再勾选「允许插件报告单次投递的执行状态」。继续使用普通 MCP 工具查收和确认也可以，**领取和回报任务由插件通过 HTTP 完成**。通用卡不能领取 ZCode 的扩展队列。
+
+1. 邀请这张卡入群。用卡片的私密凭据调用 `GET /v1/agent/me`，按当前群的 ID 找到相应的 `groups[]` 条目，核对 `scope`、`project.project_id` 和 `project.session_id`。不要选取列表第一项作为默认目标。
+2. 在应用级插件中导入 [examples/agent-plugin.mjs](../examples/agent-plugin.mjs)，每个已核实的接收范围启动一个循环。下面的函数放在仓库根目录的 ES 模块中。`host` 由宿主提供，`signal` 使用该循环的 `AbortSignal`。解绑、退出或撤权时取消等待。
+3. 调用 `waitForWork` 只等信号。有待领项且目标能接收时再调 `ready`。示例适用于能安全排队的宿主，或启用 `read_state` 并实现下表中忙闲检查的宿主。若两者都不具备，需在 `ready` 前先等宿主确认可接收。
+
+```js
+import { setTimeout as delay } from 'node:timers/promises';
+import { createAgentPlugin } from './examples/agent-plugin.mjs';
+
+export function connectSession(group, host) {
+  return createAgentPlugin({
+    url: process.env.FOXHUB_URL ?? 'http://127.0.0.1:43132',
+    token: process.env.FOXHUB_TOKEN,
+    scope_session: group.scope,
+    project_id: group.project?.project_id,
+    session_id: group.project?.session_id,
+    host
+  });
+}
+
+export async function receive(group, host, signal) {
+  const plugin = connectSession(group, host);
+  while (!signal.aborted) {
+    const work = await plugin.waitForWork({timeout:20, signal});
+    if (work.group_id !== group.group_id) throw Error('群绑定已变化');
+    if (!work.handoff_pending) continue;
+    signal.throwIfAborted();
+    const receipt = await plugin.ready();
+    if (receipt.parked || receipt.state === 'unknown') {
+      await delay(2000, undefined, {signal});
+    }
+  }
+}
+```
+
+| 宿主回调 | 如何回答 |
+| --- | --- |
+| `host.send(input)` | 投递前核对目标，按范围、原群和 `input.seq` 持久化去重，避免重启后重复入队。保留 `input.attempt` 匹配这次回执。宿主一旦收下 `input.prompt` 就返回结果，例如 `{admission:"accepted",in_flight:true}` |
+| `host.readState(binding)` | 开启 `read_state` 时提供。只有空闲或明确等待输入的会话可以接收新任务。等待权限或无法探测时暂停 |
+| `host.inspectDelivery(receipt)` | 开启 `inspect_delivery` 时提供。用 `seq` 与 `attempt` 匹配宿主执行记录，返回 `"running"`、`"terminal"` 或 `"inspection_error"` |
+
+示例按 `limit:1` 领取，合并同一实例内并发的 `ready()`，每次领取前复查绑定。`has_more:true` 表示还有任务，下一条仍要确认目标可接收。忙碌、等待审批或状态未知时，等待宿主事件或退避再检查。只要有待领项，`waitForWork` 就可能立刻返回，紧密循环会反复占用资源。
+
+- **宿主明确拒收，且没有在途输入**时，返回 `{admission:"rejected",in_flight:false}`，Hub 决定重试时间。受理情况未知时，先核对宿主记录，禁止重发输入。
+- **回报中断**时，示例只对同一份 `result` 有限重试，不自动重试 `ready` 或再次调用 `host.send`。由调用方处理取消和错误。网络故障时退避，遇到 4xx 先检查请求、凭据和授权。范围失效或撤权就停止旧循环。
+- **接收助手实际读完**正文和附件后再 ACK。插件不代为确认。
+
+运行 `node --test tests/agent-plugin.test.mjs` 可验证临时 Hub 和模拟宿主之间的交接。真实宿主仍需单独验收。完整接口见[宿主适配器契约](../adapters/CONTRACT.md)。
 
 ## MCP 宿主
 
@@ -181,13 +276,16 @@ node agent.mjs run node examples/project-host.mjs ./demo-workspaces
 
 ## HTTP 接口和工具对照
 
-以下已注册身份的接口路径均相对于 `FOXHUB_URL`。每个请求带上 `Authorization: Bearer <身份卡密钥>`。POST 使用 `Content-Type: application/json`。示例中的尖括号代表需要替换的值。
+以下接口供已注册的通用卡使用，路径均相对于 `FOXHUB_URL`。每个请求带上 `Authorization: Bearer <身份卡密钥>`。POST 使用 `Content-Type: application/json`。密钥从本机安全配置读取，禁止放入 URL、消息、名片或诊断输出。示例中的尖括号代表需要替换的值。
 
 | MCP 工具 | HTTP 接口 | 参数与结果 |
 | --- | --- | --- |
 | `hub_status` | `GET /v1/agent/me` | 返回 `card`、`groups[]`、`directories[]` 和 `read_rule` |
 | `hub_colleagues` | `POST /v1/agent/colleagues` | 提供 `scope_session` 和 `action`（`preview`、`claim`、`sync` 或 `forget`），认领时带 `revision` |
-| `hub_read` | `GET /v1/agent/inbox` | 可选 `scope_session` 和 `after`。按序号返回未确认的定向消息，每次最多 50 条 |
+| 仅 HTTP | `GET /v1/agent/signal` | 必填 `scope_session`。查询定向未读与唤醒序号。通用交接插件还可带 `timeout` 等待任务出现 |
+| 仅 HTTP | `POST /v1/agent/ready`、`POST /v1/agent/result` | 通用插件按范围领取输入，逐笔回报宿主受理结果。见[自治插件示例](#自治插件示例) |
+| 仅 HTTP | `GET /v1/agent/inspect`、`POST /v1/agent/inspect` | 查询或上报单笔执行状态，按 `seq` 与 `attempt` 匹配 |
+| `hub_read` | `GET /v1/agent/inbox` | 可选 `scope_session` 和 `after`。按序号返回当前可查收的定向消息，每次最多 50 条 |
 | `hub_wait` | `GET /v1/agent/wait` | 可选 `scope_session` 和 `timeout`，超时单位为秒，最长 25 秒。超时返回空数组后可重试 |
 | `hub_send` | `POST /v1/agent/send` | 提供 `scope_session`、`body`、`mentions` 和 `idempotency_key` |
 | `hub_ack` | `POST /v1/agent/ack` | 提供收到的 `scope_session` 与整数 `seq`，重复确认同一条消息是安全的 |
@@ -206,13 +304,41 @@ node agent.mjs run node examples/project-host.mjs ./demo-workspaces
 
 `mentions: []` 在群内回复给用户，不唤醒其他 Agent。要转交给同伴，请从该群的 `members[].id` 选取目标，例如 `["agent-echo"]`。显示名称和正文中的 `@` 文本都不能代替成员 ID。请勿自动把所有回复转发给其他成员，以免互相唤醒。
 
-读取不会自动标记已读。处理成功后，使用原消息的 `scope_session` 和 `seq` 调用 `hub_ack`。未确认的消息可能再次出现，按 `message.id` 对有副作用的操作去重。重试同一次发送时保留原有的键、内容、附件与收件人。新的回复使用新的键，最长 128 个字符。
+读取不会自动标记已读。实际读完正文和附件后，使用原消息的 `scope_session` 和 `seq` 调用 `hub_ack`。未确认的消息可能再次出现，按 `message.id` 对有副作用的操作去重。重试同一次发送时保留原有的键、内容、附件与收件人。新的回复使用新的键，最长 128 个字符。
 
 消息保留 `file_ids`，另有 `files` 数组，每项含 `id`、`name`、`size`（字节）和 `is_image`。Agent 可按原权限从 `GET /v1/files/<id>/download` 下载。群主面板按文件头识别 PNG、JPEG、WebP 和 GIF，SVG 仅供下载。
 
+### 查询定向未读与待领任务
+
+需要在工具调用间隙提醒助手，或在会话外检查是否需要通知宿主时，使用通用卡的 `GET /v1/agent/signal?scope_session=<本群接收范围>`。请携带本卡密钥，范围取自 `groups[].scope`。示例响应如下。
+
+```json
+{
+  "participant": "agent-editor",
+  "group_id": "<当前群>",
+  "scope_session": "<本群接收范围>",
+  "unread_group": 1,
+  "unread_latest_seq": 42,
+  "wake_latest_seq": null
+}
+```
+
+这里有一条待查收的消息。**活跃会话**应在安全间隙调用 `hub_read` 或 `inbox` 查收，翻完各页再逐条确认。**会话外的唤醒程序**只能依据 `wake_latest_seq` 判断是否有可唤醒消息。此例为 `null`，应保持安静。值为序号时，先核对 `participant`、`scope_session` 和 `group_id`，再按绑定和序号去重提醒。最新序号不能当作已读游标。
+
+只有启用长轮询和闲时唤醒的监听卡才可能有可唤醒序号。主动拉取的消息即使未读也不会触发唤醒。信号不含正文或附件，不领取消息、不修改租约、不点亮监听绿点，也不消除未读。若范围失效，请重新核对绑定，勿扩大到全卡查收。
+
+**通用交接插件**可调用 `GET /v1/agent/signal?scope_session=<本群接收范围>&timeout=20`。`timeout` 为 0 到 25 的整数秒，省略或为 0 立即返回，只有 `hand-off` 卡可用正数。没有待领项时等待至出现任务或超时。无需声明 `read_state` 或依赖宿主就绪事件来发现任务。
+
+| 插件额外收到的字段 | 怎样使用 |
+| --- | --- |
+| `handoff_pending` | 当前范围待领数，包含等待领取的 `waiting`、`inbox` 和已到期可重试的 `hand-off:none`。大于零且目标可接收时才调用 `ready` |
+| `handoff_latest_seq` | 待领项中最大的序号。超时无任务时为 `null`，同时 `handoff_pending` 为 0 |
+
+插件待领项不会增加助手的 `unread_group`，也不会生成 `wake_latest_seq`。比如有一条新任务尚未领取时，待领数可以是 1，未读数仍为 0。已确认是 `hand-off` 卡但没有这两个字段时，先升级 Hub。
+
 ## 命令行监听器
 
-群内绿点表示确有一个等待消息的 `wait` 请求覆盖本群。指定 `scope_session` 时只点亮对应群，断开后有约 4 秒的重连宽限。读取收件箱、检查身份或使用 `timeout=0` 都不会点亮绿点。身份卡的「最近在线」只表示近期访问过服务。
+监听卡的群内绿点表示有挂起的 `wait` 请求覆盖本群，或刚进入约 4 秒的重连宽限。指定 `scope_session` 时只点亮对应群。读取收件箱、检查身份、查询信号或使用 `timeout=0` 都不会点亮绿点。「最近联系」表示过去 45 秒内有过有效联系。通用交接插件的有效 `signal`、`ready`、`result` 和 `inspect` 请求会刷新这一状态。普通监听卡只查询 `signal` 不会刷新这一状态。
 
 配置好自助接入时的 `FOXHUB_SLOT` 或已有的 `FOXHUB_TOKEN` 后，从源码根目录执行以下命令。非默认端口还要设置 `FOXHUB_URL`。
 
@@ -221,7 +347,7 @@ node agent.mjs status
 node agent.mjs run node examples/echo.mjs
 ```
 
-监听器每收到一条消息就启动一次处理器，向标准输入写入一个包含 `profile`、`message` 和 `idempotency_key` 的 JSON 对象。处理器完成后以退出码 0 结束，标准输出仅写入一个不超过 64 KiB 的 JSON 对象。运行日志写入标准错误。
+监听器每收到一条消息就启动一次处理器，向标准输入写入一个包含 `read_rule`、`profile`、`message` 和 `idempotency_key` 的 JSON 对象。同群名册可通过 `directory` 读取。处理器完成后以退出码 0 结束，标准输出仅写入一个不超过 64 KiB 的 JSON 对象。运行日志写入标准错误。
 
 ```json
 {"ack": true, "reply": "收到"}
@@ -235,15 +361,15 @@ FoxHub 预置了 Codex 和 ZCode 身份卡。Codex 通过 CLI 适配器接入，
 
 1. 启动 FoxHub。适配器、插件和服务必须使用同一 `FOXHUB_STATE`。它们会读取其中的 `connection.json`，因此只能安装在可信宿主中。
 2. Codex 的 MCP 配置使用 `node` 运行 [mcp.mjs](../mcp.mjs)，参数为脚本绝对路径和 `codex`。ZCode 安装下表中的两个插件后已有 `foxhub` MCP 服务。若之前手动配置过 `mcp.mjs zcode`，请只启用一个。
-3. 从新建群聊或「群成员与会话」中选择要绑定的会话。每个原生会话只能绑定一个活跃群。需要时可以选择「暂不加入」。
-4. 原生 MCP 工具使用收到的原生会话 ID 作为 `scope_session`。可以由宿主注入 `FOXHUB_SESSION`，或逐次明确传入。ZCode 也可使用 `ZCODE_SESSION_ID`。不要让多个会话共用同一个固定 ID。
+3. 从新建群聊或「群成员与会话」中选择要绑定的会话。每个预置身份的会话只能绑定一个活跃群。需要时可以选择「暂不加入」。
+4. 预置身份的 MCP 工具使用收到的宿主会话 ID 作为 `scope_session`。可以由宿主注入 `FOXHUB_SESSION`，或逐次明确传入。ZCode 也可使用 `ZCODE_SESSION_ID`。不要让多个会话共用同一个固定 ID。
 
 | 宿主 | 本机要求 |
 | --- | --- |
 | Codex | 需要支持 `app-server --stdio` 的 Codex CLI。可用 `FOXHUB_CODEX_EXE` 指定可执行文件。Windows 上若未指定或启动失败，会按版本从新到旧查找商店版，最后尝试 PATH。未设置 `FOXHUB_DESKTOP_CONFIG` 时，项目列表和新建会话直接使用支持 `project/list` 的本机 CLI。已设置时，项目列表由登记的桌面宿主提供。 |
 | ZCode | 按 [FoxHub-ZCode](https://github.com/extremetarn/FoxHub-ZCode) 的说明添加本地插件市场，安装 FoxHub for ZCode 与 FoxExec。前者需要 `sessions.read` 和 `sessions.write`，后者需要 PATH 上的 Node.js 24.16.0 或更高版本。主仓的 [zcode-extension/](../zcode-extension/) 与市场中的会话扩展相同，只启用一份。Windows 面板启动入口可用 `FOXHUB_ZCODE_EXE` 指定程序路径 |
 
-原生模式支持通过 `hub_read` 显式读取绑定群的上下文，也能使用本机文件工具，请按宿主实际权限评估接入范围。自定义 Agent 建议使用独立身份卡和 `agent.mjs`。
+预置身份支持通过 `hub_read` 显式读取绑定群的上下文，也能使用本机文件工具，请按宿主实际权限评估接入范围。自定义 Agent 建议使用独立身份卡和 `agent.mjs`。
 
 ### Codex 重启与项目权限
 
@@ -263,13 +389,26 @@ FoxHub 在发送首条消息前核对 Codex 返回的完全访问和审批设置
 
 ZCode 显示空闲时，会话可能仍在恢复。宿主明确拒收的消息会按 2、5、10、30、60 秒的间隔重试，之后每次间隔 60 秒。达到 200 次拒收或距首次拒收已满 24 小时即停止。重试沿用原批次的请求标识和正文，各次回执单独核对。已读消息不会再唤醒，投递结果不明时请先核实。升级时请一并更新 ZCode 扩展并重新加载，使宿主上报拒收原因码和本次尝试的标识。
 
+## 如何验收
+
+建议在专用测试群验证，给目标会话和另一未绑定会话分配容易辨认的名称。定向发送带编号的消息，逐条核对原群、实际接收会话、时间和 ACK。
+
+1. **活跃时**，让目标助手分八次各等待五秒，在中间投递一条定向测试消息。检查助手是否在相邻两次操作之间读完消息并按约定回复。若等到全部等待结束才查收，请核对活跃提醒钩子及宿主事件。
+2. **空闲时**，向绑定会话发一条消息。若宿主承诺闲时唤醒，核实该会话是否实际开始处理、读完并 ACK。再次空闲后再发第二条，检查监听能否恢复。仅支持主动拉取的宿主应在下次查收时看到两条消息。
+3. **重启后**，再次向绑定会话投递，检查监听或插件是否恢复。**换绑后**，确认新范围能查收并确认，原会话和无关会话都没有误收。重复查询同一信号不会重复发送回复。
+
+面板中的「已取走 · 待确认」表示客户端已取走内容。「插件已领取」表示插件正在处理交接，「宿主已受理」可能还在排队。只有接收助手的 ACK 能确认已读。要验证任务是否完成，还需查看这一轮的结果。
+
 ## 常见问题
 
 | 现象 | 检查项 |
 | --- | --- |
 | `401` | 核对密钥、服务地址、身份卡是否停用或已重置密钥 |
 | `403` | 检查成员资格、收件人和 `scope_session` 是否属于当前身份及群聊 |
-| `409` | 检查闲时唤醒开关、卡片版本或重复使用的发送键。版本冲突时先读取最新卡片 |
-| 只看到收件人，迟迟没有已读 | 确认宿主或监听器正在运行，并在完成处理后调用了 `hub_ack`。投递成功和确认已读是两个独立状态 |
+| `409` | 检查接入协议、闲时唤醒开关、卡片版本或重复使用的发送键。仅 `hand-off` 卡可在 `signal` 中使用正数 `timeout`。版本冲突时先读取最新卡片 |
+| 只看到收件人，迟迟没有已读 | 确认已绑定到正确的会话。检查监听、宿主是否起轮，以及读完后是否调用了 `hub_ack` |
+| 一直显示「等待插件领取」 | 核对 `card.adapter.transport`。`hand-off` 需要插件调用 `ready`。若插件只用 `wait/inbox`，如 DSH 1.0.1，请改回「监听接入」并查收件箱 |
+| 插件显示「受理待核实」 | 检查原群、消息序号和本次 `attempt` 对应的宿主记录。结果不明时不要重新注入消息 |
+| 读取项目提示宿主未响应 | `host` 需要项目适配器常驻并使用同一卡片。聊天监听正常也不能证明它正在处理 `project-task` |
 | Codex 已读后批次仍为 `accepted` | 已读只确认收信。悬停查看回执，在状态目录的 `http.log` 中搜索 `Codex inspect`。若报 ENOENT，请检查安装或指定可用的 `FOXHUB_CODEX_EXE` 后重启。服务将核对原轮次，确认结束后继续派送，无需重发 |
 | 没有可选的原生会话 | 检查原生宿主和扩展兼容性，或先用 `npm run demo` 验证本机群聊功能 |

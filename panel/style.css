@@ -115,10 +115,20 @@ h4{margin-bottom:8px}
 .member,.row{width:100%;padding:10px 4px;text-align:left}
 .member+.member{border-top:1px solid var(--line)}
 .member b,.member small{display:block;overflow-wrap:anywhere}
+.member .accessDetail{word-break:keep-all;text-wrap:balance}
 .member button{padding:5px 9px;font-size:13px}
 .member input{margin-right:8px}
 .member .localBadge{flex:none;font-size:11px;color:#5d40bc;background:var(--soft);padding:1px 7px;border-radius:8px}
 .introSummary{display:block;margin:3px 0;font-size:13px;line-height:1.5;color:#534c6c;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.adapterFields{margin-top:14px;padding:14px;border:1px solid #ded8f9;border-radius:14px;background:#faf9ff}
+.adapterFields label[for=adapterKind]{margin:0 0 7px;color:#514083;font-weight:600}
+.adapterFields small,.adapterFields .note,.capOptions small{display:block;color:#67627c;line-height:1.6}
+.adapterFields small{margin-top:8px}
+.capOptions{display:grid;gap:7px;padding:11px 13px;background:#f3f1fc;border-radius:10px}
+.capOptions label{display:flex;align-items:baseline;gap:7px;margin:0;color:#51436f;cursor:pointer}
+.capOptions input{flex:none;margin:4px 0 0;align-self:start}
+.capOptions small{overflow-wrap:anywhere}
+#signalFields{border-top:1px solid var(--line);margin-top:14px}
 #codexHooks summary{cursor:pointer;color:#514083}
 #codexHooks .line{padding:6px 8px 6px 12px;border-radius:10px;background:#f6f5fc}
 #codexHooks code{color:#514083;font-family:Consolas,monospace}

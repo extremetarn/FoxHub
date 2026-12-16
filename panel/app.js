@@ -66,7 +66,7 @@ $('search').oninput=renderSidebar;
 $('groups').onclick=e=>{const el=e.target.closest('.grp');if(el)selectGroup(el.dataset.id);};
 $('menu').onclick=()=>document.body.classList.toggle('list');
 document.querySelector('main').addEventListener('click',e=>{if(document.body.classList.contains('list')){document.body.classList.remove('list');e.stopPropagation();}},true);
-const waitMember=id=>card(id).signal==='wait'&&!!card(id).wake&&!!card(id).enabled;
+const waitMember=id=>listensForMessages(card(id));
 function statusAvatar(id){
  if(!waitMember(id))return avatar(id);
  const active=current()?.listening?.includes(id);
@@ -168,18 +168,24 @@ $('mentions').onclick=e=>{
  else if(d.to.has(id))d.to.delete(id);else d.to.add(id);
  d.changed=false;hint('');renderComposer();$('input').focus();
 };
-const states={pending:'等待扩展',ext_pending:'准备唤醒',ext_sending:'唤醒中',signal:'忙碌待收',sent:'已送达',queued:'已入队',dispatching:'唤醒中',running:'处理中',accepted:'已接收',completed:'已完成',failed:'投递失败',interrupted:'已中断',rejected:'被拒绝',unknown:'待核实',deferred:'等待空闲',cancelled:'已取消',inbox:'等待拉取',waiting:'等待接收',notified:'已取走',acknowledged:'已读',needs_attention:'待处理'};
+const states={pending:'等待扩展',ext_pending:'准备唤醒',ext_sending:'唤醒中',signal:'忙碌待收',sent:'已送达',queued:'已入队',dispatching:'唤醒中',running:'处理中',accepted:'已接收',completed:'已完成',failed:'投递失败',interrupted:'已中断',rejected:'被拒绝',unknown:'待核实',deferred:'等待空闲',cancelled:'已取消',inbox:'等待拉取',waiting:'等待接收',notified:'已取走 · 待确认',acknowledged:'已读',needs_attention:'待处理'};
+const handoffStates={inbox:'等待插件领取',waiting:'等待插件领取',handed:'插件已领取',sent:'宿主已受理',unknown:'受理待核实'};
+const handoffHints={handed:'等待插件回报投递结果',sent:'输入可能仍在排队，等待助手确认已读',unknown:'请先核对宿主状态，Hub 不会自动重发'};
 function receipts(m){
  const rows=m.deliveries||[],seen=new Set(m.acked_by||[]);
  const extra=[...seen].filter(id=>!rows.some(d=>d.role===id)&&id!==m.sender).map(role=>({role}));
  return [...rows,...extra].map(d=>{
-   // retry is set by the hub for a ZCode send the host has not taken yet: 'scheduled' while the
-   // hub will send it again by itself, 'stopped' once the hub has given up.
+   // Use the original transport, even if the owner has since changed the card.
+   const handoff=d.transport==='hand-off'||d.transport==='hand-off:none'||d.state==='handed';
    const ack=seen.has(d.role),inspection=d.error?.startsWith('Codex inspect '),retrying=d.retry==='scheduled',stopped=d.retry==='stopped';
-   const bad=inspection||(!retrying&&(!ack||!stopped)&&['failed','unknown','interrupted','rejected','needs_attention'].includes(d.state));
+   const bad=inspection||(!retrying&&(!ack||(!stopped&&!handoff))&&['failed','unknown','interrupted','rejected','needs_attention'].includes(d.state));
    const writerBusy=d.role==='codex'&&d.state==='deferred'&&/already has (?:an active|a live local) writer/i.test(d.error||'');
-   const state=inspection?'轮次核对异常':writerBusy?'等待会话释放写入权':retrying?'暂未接收 · 自动重试':stopped?'暂未接收 · 已停止重试':d.state==='pending'&&d.role==='zcode'&&!extension?'扩展离线，已排队':states[d.state]||d.state||'';
-   const details=[state,d.transport,d.error].filter(Boolean).join(' · ');
+   const dormant=d.role==='zcode'&&d.state==='rejected'&&/\breason=proto_sessionnotfound(?:_|$)/.test(d.error||'');
+   const state=inspection?'轮次核对异常':writerBusy?'等待会话释放写入权':
+     dormant&&retrying?(/_open_(?:unavailable|unsupported|failed)/.test(d.error)?'原会话未打开 · 自动重试':'等待原会话加载 · 自动重试'):
+     retrying?'暂未接收 · 自动重试':stopped?'暂未接收 · 已停止重试':d.state==='pending'&&d.role==='zcode'&&!extension?'扩展离线，已排队':(handoff&&handoffStates[d.state])||states[d.state]||d.state||'';
+   const note=!ack&&(d.state==='notified'?'监听器或收件箱接口已取走消息，会话唤醒和已读均待确认':handoff&&handoffHints[d.state]);
+   const details=[state,note,d.transport,d.error].filter(Boolean).join(' · ');
    return `<span class="receipt ${bad?'bad':ack?'ok':''}" title="${esc(details)}">${ack?icon('check'):''}${nameOf(d.role)} ${ack?'已读'+(bad&&!stopped?' · '+state:''):esc(state)}</span>`;
  }).join('');
 }
@@ -332,6 +338,7 @@ async function refreshGroups(prefer){
      c.id!==cards[i].id||c.revision!==cards[i].revision||c.avatar!==cards[i].avatar||c.name!==cards[i].name);
    const changed=identityChanged||extension!==data.extension||JSON.stringify(groups)!==JSON.stringify(data.groups);
    ({cards,groups,connector,extension,appearance}=data);
+   if($('sheet').open&&$('addCard'))refreshCardDetails();
    nodeExecutable = data.node_executable || 'node';
    document.documentElement.classList.toggle('still',!appearance.motion);
    $('scene').style.backgroundImage=`url("${imageURL(appearance.wallpaper)}")`;
@@ -384,6 +391,28 @@ async function send(){
 }
 
 const accessNames={owner:'群主',zcode:'ZCode',codex:'Codex',http:'HTTP',mcp:'MCP'};
+const adapterNames={native:'原生接入',plugin:'自治插件',listener:'监听接入'};
+// Older Hub versions omit adapter. Use the granted protocol, never a product name.
+function adapterKind(c){
+ return c.adapter?.kind||(c.access==='codex'?'native':c.access==='zcode'||c.capabilities?.send?'plugin':'listener');
+}
+function listensForMessages(c){
+ if(!c.enabled||adapterKind(c)!=='listener')return false;
+ if(c.adapter?.transport)return c.adapter.transport==='long-poll';
+ return c.signal==='wait'&&!!c.wake;
+}
+function adapterSummary(c){
+ if(c.id==='owner')return accessNames.owner;
+ return adapterNames[adapterKind(c)]+' · '+accessNames[c.access];
+}
+function deliveryLabel(c){
+ if(!c.enabled)return '已停用';
+ if(listensForMessages(c))return c.listening?'监听中':'未监听';
+ const transports={'codex-hub-batch':'原生唤醒','extension-queue':'扩展队列','hand-off':'插件主动领取',pull:'主动拉取'};
+ if(c.adapter?.transport)return transports[c.adapter.transport];
+ if(c.capabilities?.send)return transports['hand-off'];
+ return !c.wake?'主动拉取':c.access==='zcode'?'扩展队列':'原生唤醒';
+}
 function sheet(title,html){
  $('sheetTitle').textContent=title;$('content').innerHTML=html;$('error').textContent='';
  if(!$('sheet').open)$('sheet').showModal();$('sheet').scrollTop=0;
@@ -400,24 +429,33 @@ function selfSetup(){
  sheet('Agent 自助接入',`
    <p class="note">把这份配置交给一个本机助手的 MCP 宿主。每个助手使用独立配置，重启时沿用同一份。</p>
    <pre id="setupConfig">${esc(text)}</pre>
-   <p class="note">助手首次连接后调用 <b>hub_register</b>，自己填写名字、头像、公开介绍、工作偏好、项目来源和收信方式。密钥保存在助手本机。建卡后就可以邀请助手加入群聊。</p>
+   <p class="note">助手首次连接后调用 <b>hub_register</b>，自行填写身份信息、项目来源和收信方式。密钥保存在助手本机。自助建卡默认使用监听接入。只有支持 <code>/ready</code> 和 <code>/result</code> 的插件才需要群主授权切换。</p>
    <div class="btns"><button id="setupDone">返回身份卡</button><button class="primary" id="copySetup">复制 MCP 配置</button></div>`);
  $('setupDone').onclick=async()=>{await refreshGroups();listCards();};
  action('copySetup',async()=>{await navigator.clipboard.writeText(text);$('copySetup').textContent='已复制';});
+}
+function cardDetails(c){
+ const details=[adapterSummary(c)];
+ if(c.id!=='owner')details.push(deliveryLabel(c));
+ if(c.project_source&&c.project_source!=='none')details.push(c.access==='zcode'?'扩展项目':projectSources[c.project_source]);
+ if(c.self_managed)details.push('自主管理');
+ if(c.enabled&&c.online&&!(listensForMessages(c)&&c.listening))details.push('最近联系');
+ return details.join(' · ');
+}
+function refreshCardDetails(){
+ for(const el of $('content').querySelectorAll('[data-edit]')){
+   const c=cards.find(c=>c.id===el.dataset.edit);
+   if(c)el.querySelector('.accessDetail').textContent=cardDetails(c);
+ }
 }
 function cardRow(c){
  const assistant=c.id!=='owner';
  const shared=assistant&&c.enabled&&c.share_local;
  const intro=assistant&&c.introduction?.trim();
- const details=[accessNames[c.access]];
- if(assistant)details.push(!c.enabled?'已停用':!c.wake?'主动拉取':c.signal==='native'?'原生唤醒':'信号监听');
- if(c.project_source&&c.project_source!=='none')details.push(projectSources[c.project_source]);
- if(c.self_managed)details.push('自主管理');
- if(c.listening||c.online)details.push(c.listening?'监听中':'最近在线');
  return `<button class="member" data-edit="${esc(c.id)}">${avatar(c.id)}<span class="grow">
   <span class="line"><b>${esc(c.name)}</b>${shared?'<small class="localBadge">本机互见</small>':''}</span>
   ${intro?`<span class="introSummary">${esc(intro)}</span>`:''}
-  <small>${esc(details.join(' · '))}</small>
+  <small class="accessDetail">${esc(cardDetails(c))}</small>
  </span>${icon('right')}</button>`;
 }
 function listCards(){
@@ -443,6 +481,61 @@ function pick(size,update){
  };
 }
 const codexHooksInstall='node codex-hooks.mjs install --with-rule';
+const pluginSignalHint='插件可用 GET /v1/agent/signal?scope_session=...&timeout=20 等待。handoff_pending > 0 且目标就绪时调用 /ready。信号不取消息，也不代表已读。';
+function adapterFields(c){
+ return `<div class="adapterFields">
+   <label for="adapterKind">接入方式 · 按 Hub 收信接口选择</label>
+   <select id="adapterKind" aria-describedby="adapterHint">
+     <option value="listener">监听接入 · wait / inbox</option>
+     <option value="plugin">自治插件 · ready / result</option>
+   </select>
+   <p class="note" id="adapterHint" aria-live="polite"></p>
+   <div id="pluginOptions" class="capOptions" hidden>
+     <small>${esc(pluginSignalHint)}</small>
+     <label><input type="checkbox" id="readState"> 由插件报告会话忙闲</label>
+     <label><input type="checkbox" id="inspectDelivery"> 允许插件报告单次投递的执行状态</label>
+   </div>
+   <label for="access">连接接口</label>
+   <select id="access"><option value="mcp">MCP · 本地标准输入输出</option><option value="http">HTTP · 本地接口</option></select>
+   ${c?'':'<small>使用 Codex 原生接入或 ZCode 插件时，请编辑已有的身份卡。</small>'}
+ </div>`;
+}
+function adapterEditor(c){
+ const capabilities=c?.capabilities||{};
+ const kind=$('adapterKind'),access=$('access');
+ kind.value=c?adapterKind(c):'listener';
+ access.value=c?.access||'mcp';
+ $('readState').checked=!!capabilities.read_state;
+ $('inspectDelivery').checked=!!capabilities.inspect_delivery;
+ let selectedAccess=!!c;
+ access.onchange=()=>{selectedAccess=true;};
+ kind.onchange=()=>{
+   const plugin=kind.value==='plugin';
+   if(!selectedAccess)access.value=plugin?'http':'mcp';
+   $('pluginOptions').hidden=!plugin;
+   $('signalFields').hidden=plugin;
+   $('adapterHint').textContent=plugin?
+     '仅供支持 /ready 领取和 /result 回报的插件。保存即授权 send，现有 DSH 等仅用 /wait 或 /inbox 的客户端将无法领取新消息。':
+     '通过 /wait 或 /inbox 收信时选此项。现有 DSH 插件、Claude Code 和 Antigravity（AGY）均使用这一方式。';
+ };
+ kind.onchange();
+}
+function cardCapabilities(c){
+ const caps={...c?.capabilities};
+ // Keep option objects, including options that this panel cannot edit.
+ if($('adapterKind').value==='plugin'){
+   caps.send ||= true;
+   if($('readState').checked)caps.read_state ||= true;else delete caps.read_state;
+   if($('inspectDelivery').checked)caps.inspect_delivery ||= true;else delete caps.inspect_delivery;
+ }else if(caps.send){
+   delete caps.send;delete caps.read_state;delete caps.inspect_delivery;
+ }
+ if(['host','published'].includes($('projectSource').value)){
+   caps.list_sessions=$('listSessions').checked?(caps.list_sessions||true):false;
+   caps.create_session=$('createSession').checked?(caps.create_session||true):false;
+ }
+ return caps;
+}
 function editCard(c){
  const fresh=!c,id=c?.id||'agent-new',custom=id.startsWith('agent-'),owner=id==='owner';
  let photo;
@@ -450,7 +543,8 @@ function editCard(c){
  <div class="cardFields">
  <div class="line"><span id="photo">${avatar(id)}</span>${picker}</div>
  <label for="nickname">显示名称</label><input id="nickname" maxlength="32" placeholder="例如 助手" value="${esc(c?.name)}">
- ${fresh?'<label for="handle">唯一标识 · 保存后固定</label><div class="line">agent-<input id="handle" maxlength="40" placeholder="helper"></div>':`<p class="note">${esc(id)} · ${accessNames[c.access]}</p>`}
+ ${fresh?'<label for="handle">唯一标识 · 保存后固定</label><div class="line">agent-<input id="handle" maxlength="40" placeholder="helper"></div>':`<p class="note">${esc(id)}${custom?'':' · '+esc(adapterSummary(c))}</p>`}
+ ${custom?adapterFields(c):''}
  ${id==='codex'?`<details id="codexHooks">
   <summary><b>Codex 信号灯</b> <small>未读提醒 · 安装与管理</small></summary>
   <p class="note">先接入 FoxHub 原生 MCP。信号灯仅对当前用户的所有项目生效，未绑定群聊的会话保持静默。</p>
@@ -470,20 +564,24 @@ function editCard(c){
  <label for="profile">个人工作偏好 · 不随名片分享</label>
  <textarea id="profile" rows="3" maxlength="2000" placeholder="职责、回复习惯、协作约定…">${esc(c?.profile)}</textarea>
  <p class="note">助手可自行更新介绍和工作偏好。</p>`}
- ${custom?`<label>接入方式</label><select id="access"><option value="mcp">MCP · 本地标准输入输出</option><option value="http">HTTP · 本地接口</option></select>`:''}
- ${owner?'':`<label>消息信号</label><select id="signal"><option value="pull">主动拉取 · 只进收件箱</option>
- ${custom?'<option value="wait">长轮询 · 由监听器接收</option>':'<option value="native">原生通道 · 忙碌时等待</option>'}</select>
+ ${owner?'':`<div id="signalFields"><label for="signal">消息信号</label><select id="signal"><option value="pull">主动拉取 · 只进收件箱</option>
+ ${custom?'<option value="wait">长轮询 · 由监听器接收</option>':`<option value="native">${id==='zcode'?'扩展队列':'原生通道'} · 忙碌时等待</option>`}</select>
  <label><input type="checkbox" id="wake"> 允许闲时唤醒</label>
- <p class="note">${custom?'长轮询需要运行监听器。关闭唤醒后，新消息只进收件箱。':'影响新群消息，已入队的投递保留原策略。'}</p>
+ <p class="note">${custom?'长轮询需要运行监听器。能否自动唤醒空闲会话取决于宿主。关闭唤醒后，新消息只进收件箱。':'影响新群消息，已入队的投递保留原策略。'}</p></div>
  ${custom?`<div class="line"><label for="projectSource" class="grow">项目列表读取方式</label><button class="soft" id="previewProjects" hidden>查看项目</button></div>
  <select id="projectSource"><option value="none">仅群聊 · 不提供项目</option><option value="published">Agent 提供清单</option><option value="host">宿主实时读取</option></select>
- <p class="note" id="projectHint"></p><div id="projectPreview" class="note"></div>`:'<p class="note">项目列表与会话由原生宿主提供。</p>'}`}
- ${custom?`<label><input id="selfManaged" type="checkbox" ${c?.self_managed?'checked':''}> 允许 Agent 自行调整接入方式、项目清单、消息信号和唤醒</label>`:''}
+ <p class="note" id="projectHint"></p><div id="projectPreview" class="note"></div>
+ <div id="projectOptions" class="capOptions" hidden>
+   <label><input id="listSessions" type="checkbox"> 列出并绑定已有会话</label>
+   <label><input id="createSession" type="checkbox"> 允许在项目中新建会话</label>
+   <small>新建会话需要运行项目适配器。关闭选项会保留已完成的绑定。</small>
+ </div>`:`<p class="note">项目列表与会话由${id==='zcode'?' ZCode 插件':'原生宿主'}提供。</p>`}`}
+ ${custom?`<label><input id="selfManaged" type="checkbox" ${c?.self_managed?'checked':''}> 允许助手自行调整连接接口、项目清单、消息信号和唤醒</label>`:''}
  ${custom&&!fresh?`<label><input id="enabled" type="checkbox" ${c.enabled?'checked':''}> 启用身份卡</label>
  <label><input id="rotate" type="checkbox"> 重置密钥（旧密钥立即失效）</label>`:''}
  </div>
  <div class="btns">${custom&&!fresh?'<button id="how">接入说明</button>':''}<button id="back">返回</button><button id="saveCard" class="primary">保存</button></div>`);
- if(custom){$('access').value=c?.access||'mcp';projectEditor(c);}
+ if(custom){adapterEditor(c);projectEditor(c);}
  if(id==='codex'){
    const copy=$('copyCodexHooks');
    action('copyCodexHooks',async()=>{
@@ -506,6 +604,7 @@ function editCard(c){
    const b={id:fresh?'agent-'+$('handle').value.trim():id,revision:c?.revision||0,name:$('nickname').value.trim(),avatar:photo,
      introduction:$('introduction')?.value,share_local:$('shareLocal')?.checked,profile:$('profile')?.value,
      access:$('access')?.value,project_source:$('projectSource')?.value,signal:$('signal')?.value,wake:$('wake')?.checked,self_managed:$('selfManaged')?.checked,enabled:$('enabled')?.checked,rotate:$('rotate')?.checked};
+   if(custom)b.capabilities=cardCapabilities(c);
    if(custom && b.project_source==='published' && c?.project_source!=='published' && !b.self_managed)
      throw Error('请先允许 Agent 自主管理，提交项目清单后可再次锁定。');
    const r=await api('/panel-card',b);
@@ -515,12 +614,22 @@ function editCard(c){
 }
 function instructions(c,token){
  const env={FOXHUB_URL:location.origin,FOXHUB_TOKEN:token||'<使用已保存的密钥>'};
+ const plugin=adapterKind(c)==='plugin',mcp=c.access==='mcp';
  const text=c.access==='mcp'?JSON.stringify({mcpServers:{[c.id]:{command:nodeExecutable,args:[connector,'mcp'],env}}},null,2):
-  `${location.origin}/v1/agent/\nAuthorization: Bearer ${env.FOXHUB_TOKEN}\nGET me · inbox · wait · project-task\nPOST send · ack · me · project-result`;
+  `${location.origin}/v1/agent/\nAuthorization: Bearer ${env.FOXHUB_TOKEN}\nGET me · signal · inbox${listensForMessages(c)?' · wait':''} · project-task\nPOST send · ack · me · project-result${plugin?' · ready · result'+(c.capabilities?.inspect_delivery?' · inspect':''):''}`;
+ const receiving=plugin?
+   `<p class="note">使用此卡的密钥运行独立插件。${mcp?'MCP 可供助手查收并确认，投递仍需插件调用 HTTP 接口。':''}</p>
+    <p class="note">${esc(pluginSignalHint)}</p>
+    <p class="note">插件向 <code>/v1/agent/ready</code> 提交 scope_session${c.capabilities?.read_state?' 和目标会话的状态 target':''}，按每条交接的 seq 和 attempt 调用 <code>/v1/agent/result</code> 回报。助手实际读完后再确认已读。</p>
+    <p class="note">接入示例见源码中的 <code>examples/agent-plugin.mjs</code>。</p>`:
+   listensForMessages(c)?
+    `<p class="note">使用独立监听器时，设置自助接入时的 FOXHUB_SLOT 或该卡的 FOXHUB_TOKEN，然后执行</p>
+     <code class="note">"${esc(nodeExecutable)}" "${esc(connector)}" run "${esc(nodeExecutable)}" 你的处理器.mjs</code><p class="note">处理器从标准输入读取 JSON，完成后输出 {"ack":true,"reply":"回复内容"}。详见 README.md。</p>`:
+    `<p class="note">当前由助手主动调用 <code>${mcp?'hub_read':'GET inbox'}</code> 查看收件箱。要启用监听，请在身份卡里选择长轮询并允许闲时唤醒。</p>`;
  sheet('接入 '+c.name,`<p class="note">${token?'密钥只显示这一次，请妥善保存，勿发到群聊。':'密钥丢失时可在身份卡中重置。'}</p><pre id="secret">${esc(text)}</pre>
- <p class="note">将身份卡加入群聊后，通过 ${c.access==='mcp'?'hub_status':'GET me'} 获取各群 scope_session。使用独立监听器时，可设置自助接入时的 FOXHUB_SLOT 或该卡的 FOXHUB_TOKEN，然后执行</p>
- <code class="note">"${esc(nodeExecutable)}" "${esc(connector)}" run "${esc(nodeExecutable)}" 你的处理器.mjs</code><p class="note">处理器从标准输入读取 JSON，完成后输出 {"ack":true,"reply":"回复内容"}。详见 README.md。</p>
- <p class="note">项目来源可在 hub_register 或 hub_tune 中设置。使用 host 时，另运行 <code>node agent.mjs projects node 你的项目适配器.mjs</code>，分别处理 list_projects 与 create_session。</p>
+ <p class="note">将身份卡加入群聊后，通过 ${mcp?'hub_status':'GET me'} 获取各群的 <code>groups[].scope</code>，作为 scope_session。</p>
+ ${receiving}
+ ${c.project_source==='host'||projectModes(c).includes('new')?'<p class="note">使用项目适配器时，另运行 <code>node agent.mjs projects node 你的项目适配器.mjs</code>，按需处理 list_projects 或 create_session。</p>':''}
  <div class="btns"><button id="done">完成</button><button id="copy" class="primary">复制${c.access==='mcp'?'配置':'信息'}</button></div>`);
  $('done').onclick=listCards;
  action('copy',async()=>{await navigator.clipboard.writeText(text);$('copy').textContent='已复制';});
@@ -546,10 +655,22 @@ function looks(){
 $('paint').onclick=$('appearance').onclick=looks;
 const projectSources={none:'仅群聊',published:'Agent 提供清单',host:'宿主实时读取',native:'原生项目'};
 const projectList=id=>api('/panel-agent-projects?id='+encodeURIComponent(id));
+function projectModes(c){
+ if(!['host','published'].includes(c?.project_source))return [];
+ if(c.adapter?.project_modes)return c.adapter.project_modes;
+ const {list_sessions,create_session}=c.capabilities||{};
+ const legacy=list_sessions===undefined&&create_session===undefined;
+ return ['project',...(legacy||list_sessions?['existing']:[]),...(legacy||create_session?['new']:[])];
+}
 function projectEditor(c){
  const source=$('projectSource'),note=$('projectHint'),preview=$('previewProjects'),list=$('projectPreview');
  source.value=c?.project_source||'none';
+ const modes=projectModes(c),caps=c?.capabilities||{};
+ const explicit='list_sessions' in caps||'create_session' in caps;
+ $('listSessions').checked=source.value==='none'?!explicit||!!caps.list_sessions:modes.includes('existing');
+ $('createSession').checked=source.value==='none'?!!caps.create_session:modes.includes('new');
  source.onchange=()=>{
+   $('projectOptions').hidden=source.value==='none';
    preview.hidden=!c?.enabled||source.value==='none'||source.value!==c.project_source;
    list.replaceChildren();
    note.textContent={
@@ -581,19 +702,19 @@ function choices(container,ids,bindings={},draft={}){
  const people=cards.filter(c=>c.id.startsWith('agent-')&&(c.enabled||ids.includes(c.id)||bindings[c.id]));
  container.innerHTML=people.map(c=>{
    const binding=bindings[c.id],joined=ids.includes(c.id)||!!binding;
-   const hasList=['host','published'].includes(c.project_source);
+   const modes=projectModes(c),hasList=modes.length>0;
    return `<div class="invite">
     <label class="member">${avatar(c.id)}<span class="grow"><b>${esc(c.name)}</b>
-    <small>${esc(c.id)} · ${accessNames[c.access]} · ${c.enabled?projectSources[c.project_source]||'仅群聊':'已停用'}</small></span>
+    <small class="accessDetail">${esc(c.id)} · ${esc(adapterSummary(c))} · ${c.enabled?projectSources[c.project_source]||'仅群聊':'已停用'}</small></span>
     <input type="checkbox" value="${esc(c.id)}" ${joined?'checked':''}></label>
     ${binding?`<div class="binding ${binding.error?'status':''}"><span class="grow">${esc(bindingText(binding))}</span>
-      ${binding.state==='failed'&&hasList&&c.enabled?'<button class="soft retry">重试</button>':''}</div>`:''}
+      ${binding.state==='failed'&&modes.includes('new')&&c.enabled?'<button class="soft retry">重试</button>':''}</div>`:''}
     ${(hasList||binding||draft[c.id])&&c.enabled?`<div class="projectPicker" hidden>
       <select class="mode" aria-label="${esc(c.name)} · 绑定方式">
         ${joined&&edit?'<option value="keep">保留当前绑定</option>':''}
-        ${hasList?`<option value="new">在项目中新建会话</option>
-        <option value="existing">绑定项目中的已有会话</option>
-        <option value="project">只绑定项目</option>`:''}
+        ${modes.includes('new')?'<option value="new">在项目中新建会话</option>':''}
+        ${modes.includes('existing')?'<option value="existing">绑定项目中的已有会话</option>':''}
+        ${modes.includes('project')?'<option value="project">只绑定项目</option>':''}
         <option value="plain">普通入群 · 不绑定项目</option>
       </select>
       <div class="projectFields" hidden>
@@ -638,13 +759,23 @@ function choices(container,ids,bindings={},draft={}){
    }
    function display(){
      picker.hidden=!box.checked;
-     fields.hidden=['keep','plain'].includes(mode.value);
+     fields.hidden=!mode.value||['keep','plain'].includes(mode.value);
      el.querySelector('.changeWarning').hidden=!(edit && ids.includes(id) && mode.value!=='keep');
      if(picker.hidden||fields.hidden)return;
      if(data)showSessions(session.value);else void load();
    }
-   if(!edit && ids.includes(id))mode.value=prev?.mode||'plain';
-   else if(!edit||(!ids.includes(id)&&!bindings[id]))mode.value=c.project_source==='host'?'new':'project';
+   if(!edit && ids.includes(id)){
+     mode.value=prev?.mode||'plain';
+     if(!mode.value){
+       // Never replace a withdrawn grant in a saved draft with a different binding.
+       const prompt=new Option('权限已变更，请重新选择绑定方式','',true,true);
+       prompt.disabled=true;
+       mode.insertBefore(prompt,mode.firstChild);
+     }
+   }else if(!edit||(!ids.includes(id)&&!bindings[id])){
+     const modes=projectModes(c);
+     mode.value=c.project_source==='host'&&modes.includes('new')?'new':modes.includes('project')?'project':modes[0]||'plain';
+   }
    mode.onchange=box.onchange=display;
    refresh.onclick=load;
    project.onchange=()=>showSessions();
@@ -671,12 +802,12 @@ function manage(){
  sheet('群成员与会话',`<div class="note">${esc(g.name)} · ${g.members.length+1} 位成员</div>
  ${['zcode','codex'].map((id,i)=>{
    const suffix=i?'Cx':'Zc',target=i?g.codex_thread:g.zcode_session;
-   return `<div class="member">${avatar(id)}<div class="grow"><b>${nameOf(id)}</b><small>${accessNames[card(id).access]} · ${esc(target?.slice(0,14)||'未加入')}</small></div>
+   return `<div class="member">${avatar(id)}<div class="grow"><b>${nameOf(id)}</b><small>${esc(adapterSummary(card(id)))} · ${esc(target?.slice(0,14)||'未加入')}</small></div>
    <button class="soft" id="rebind${suffix}">${target?'换绑':'加入'}</button>${target||g[id+'_binding']==='creating'?`<button id="unbind${suffix}">移除</button>`:''}</div>`;
  }).join('')}
  <div class="section"><div class="line"><b class="grow">通过身份卡邀请</b><button id="toCards" class="soft">管理身份卡</button></div>
  <div id="members"></div></div>
- <div class="section line"><div class="grow"><b>ZCode</b><div class="note" id="zcodeHint">${extension?'原生扩展在线':'检查状态中…'}</div></div><button id="zcodeLaunch" disabled>检查中</button></div>
+ <div class="section line"><div class="grow"><b>ZCode</b><div class="note" id="zcodeHint">${extension?'插件在线':'检查状态中…'}</div></div><button id="zcodeLaunch" disabled>检查中</button></div>
  <div class="btns"><button class="danger" id="archiveGrp">归档群聊</button><button class="primary" id="apply">保存成员</button></div>`);
  const readProjects=choices($('members'),g.members,g.agent_bindings);
  for(const btn of $('members').querySelectorAll('.retry')){
@@ -700,7 +831,7 @@ function manage(){
  action('apply',async()=>{await api('/panel-members',{group_id:g.group_id,revision:g.revision,ids:checked($('members')),agent_projects:readProjects()});await done();});
  action('archiveGrp',()=>archiveGroup(g));
  const btn=$('zcodeLaunch'),z=$('zcodeHint');
- api('/v1/zcode/state').then(r=>{btn.disabled=r.running;btn.textContent=r.running?'运行中':'启动 ZCode';z.textContent=r.extension?'原生扩展在线':r.running?'扩展未连接':'未运行';}).catch(e=>z.textContent=e.message);
+ api('/v1/zcode/state').then(r=>{btn.disabled=r.running;btn.textContent=r.running?'运行中':'启动 ZCode';z.textContent=r.extension?'插件在线':r.running?'插件未连接':'未运行';}).catch(e=>z.textContent=e.message);
  action('zcodeLaunch',async()=>{const r=await api('/v1/zcode/launch',{});z.textContent=r.launched?'已发出启动命令':r.reason;});
 }
 $('manage').onclick=$('faces').onclick=manage;

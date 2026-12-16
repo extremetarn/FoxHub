@@ -10,7 +10,11 @@ export function lifecycle(event,session,parent=process.ppid,source) {
     transaction(db,()=>{
       // /clear can replace the conversation while retaining an old MCP process.
       if (source==='clear') db.prepare('UPDATE sessions SET closed=1 WHERE parent=? AND session<>?').run(parent,session);
-      db.prepare('INSERT OR REPLACE INTO sessions VALUES(?,?,0,?)').run(session,parent,Date.now());
+      // The synchronous startup hook and asyncRewake run independently for
+      // one engine. Keep the same start time whichever of them arrives first.
+      db.prepare(`INSERT INTO sessions VALUES(?,?,0,?) ON CONFLICT(session) DO UPDATE
+        SET parent=excluded.parent,closed=0,changed=excluded.changed
+        WHERE sessions.closed=1 OR sessions.parent IS NOT excluded.parent`).run(session,parent,Date.now());
     });
   } else if (event==='SessionEnd') {
     db.prepare('INSERT INTO sessions VALUES(?,?,1,?) ON CONFLICT(session) DO UPDATE SET closed=1,changed=excluded.changed WHERE sessions.parent=excluded.parent')

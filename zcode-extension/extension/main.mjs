@@ -11,6 +11,10 @@ const OP_WAIT_MS = 30000;
 const RECEIPT_TIMEOUT_S = 8;
 const RECEIPT_TRIES = 4;
 const RECEIPT_DELAY_MS = 1000;
+const OPEN_TIMEOUT_MS = 15000;
+// How soon the host may be asked again to show the same session.
+const SHOWN_AGAIN_MS = 60000;
+const UNSHOWN_AGAIN_MS = 5000;
 
 let stopped = false;
 let loopPromise = null;
@@ -119,6 +123,45 @@ async function targetBusy(ctx, sessionId, ref) {
   }
 }
 
+// The host refuses input to a session that is open nowhere, and names that as the reason.
+function notOpenAnywhere(sent) {
+  return sent?.admission === 'rejected' && sent?.delivery === 'none' && reasonCode(sent?.reason) === 'proto_sessionnotfound';
+}
+
+const showRequests = new Map();
+
+// Asks the host to show the session. A session it was shown in the last minute is not asked again:
+// the user may have started typing there. A request that showed nothing may be repeated five
+// seconds on. The hub's first retry comes two seconds after a rejection and is held back; the one
+// after it may ask again. 'shown' means an interface of the host displays that session now. It does
+// not mean the session takes input yet: the hub's next attempt finds that out, with the binding and
+// the busy state checked again.
+async function showSession(ctx, sessionId, ref) {
+  const open = ctx.sessions?.openSession;
+  if (typeof open !== 'function') return 'unsupported';
+  const last = showRequests.get(sessionId);
+  if (last && Date.now() - last.at < (last.shown ? SHOWN_AGAIN_MS : UNSHOWN_AGAIN_MS)) return 'cooldown';
+  const mark = { at: Date.now(), shown: false };
+  showRequests.set(sessionId, mark);
+  let timer;
+  try {
+    // The host leaves it to an interface to answer, and none may. The delivery loop must go on.
+    const expired = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Object.assign(new Error('showing the session timed out'), { code: 'timeout' })), OPEN_TIMEOUT_MS);
+    });
+    const shown = await Promise.race([open({ session: ref }), expired]);
+    if (shown?.status !== 'opened') return 'unavailable:' + (reasonCode(shown?.reason) || 'unspecified');
+    mark.shown = true;
+    return 'shown';
+  } catch (error) {
+    return 'failed:' + (reasonCode(error?.code) || reasonCode(error?.message) || 'unknown');
+  } finally {
+    clearTimeout(timer);
+    // Counted from when the host answered, or from when it stopped being waited for.
+    mark.at = Date.now();
+  }
+}
+
 async function deliverSend(ctx, task) {
   const { entries, shape } = await listAllSessions(ctx);
   const { ref } = findSessionRef(entries, task.session_id);
@@ -153,9 +196,13 @@ async function deliverSend(ctx, task) {
   }
   const admission = sent?.admission ?? null;
   const reason = reasonCode(sent?.reason);
-  console.log(`[foxhub-bridge] sent ${task.request_id} admission=${admission} delivery=${sent?.delivery} reason=${reason || '-'} executionId=${sent?.operation?.commandId ?? sent?.executionId ?? '-'} elapsed=${Date.now() - t1}ms`);
+  // Nothing is sent again in this attempt. The verdict stays the host's, and what became of the
+  // request to show the session is appended to its reason for the hub's next attempt.
+  const showing = notOpenAnywhere(sent) ? await showSession(ctx, task.session_id, ref) : null;
+  const reported = reasonCode([reason, showing && 'open:' + showing].filter(Boolean).join(' '));
+  console.log(`[foxhub-bridge] sent ${task.request_id} admission=${admission} delivery=${sent?.delivery} reason=${reported || '-'} executionId=${sent?.operation?.commandId ?? sent?.executionId ?? '-'} elapsed=${Date.now() - t1}ms`);
   await post('/v1/extension/result', receipt({
-    stage: 'admission', ok: true, admission, delivery: sent?.delivery ?? null, reason: reason || undefined,
+    stage: 'admission', ok: true, admission, delivery: sent?.delivery ?? null, reason: reported || undefined,
     operation: sent?.operation ?? null, session_status_at_send: busyCheck.status,
   }), true);
   // Only accepted input has an operation to follow. A send the host did not accept put nothing in
@@ -258,6 +305,7 @@ export async function activate(ctx) {
     createSession: typeof s.createSession,
     sendToSession: typeof s.sendToSession,
     waitSessions: typeof s.waitSessions,
+    openSession: typeof s.openSession,
   };
   console.log(`[foxhub-bridge] activate diag: ${JSON.stringify(diag)}`);
   console.log(`[foxhub-bridge] BUILD_ID=${BUILD_ID}`);

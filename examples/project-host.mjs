@@ -18,6 +18,7 @@ const directory = id => {
 const reply = data => console.log(JSON.stringify(data));
 if (event.type==='list_projects') {
   reply({projects:projects.map(p=>{
+    if (event.include_sessions===false) return {...p,sessions:[]};
     const dir=directory(p.project_id);
     const sessions=readdirSync(dir).filter(id=>uuid.test(id)).map(session_id=>({
       session_id,title:readFileSync(join(dir,session_id,'title.txt'),'utf8')

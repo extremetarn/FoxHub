@@ -79,9 +79,9 @@ function reasonCode(value) {
   return String(value ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60);
 }
 // Delivery fields shown next to a message. retry is 'scheduled' while an automatic retry of a
-// rejected ZCode send is still due, 'stopped' once the limits rule it out, and null otherwise.
+// rejected send is still due, 'stopped' once the limits rule it out, and null otherwise.
 function deliveryView({ retry_at, rej_attempts, first_rejected_at, ...d }) {
-  const retry = d.role === 'zcode' && d.state === 'rejected' ? (rejectRetryPending({ retry_at, rej_attempts, first_rejected_at }) ? 'scheduled' : 'stopped') : null;
+  const retry = d.state === 'rejected' && (d.role==='zcode' || d.transport==='hand-off:none') ? (rejectRetryPending({ retry_at, rej_attempts, first_rejected_at }) ? 'scheduled' : 'stopped') : null;
   return { ...d, retry };
 }
 // A rejected row without a retry time was written before the column existed: treat it as due
@@ -541,7 +541,7 @@ function sendGroup(role, m, q, body) {
     for (const d of plan) insert.run(messageSeq,d.role,d.native_target,d.state,d.transport,row.created_at);
     db.exec('COMMIT');
   } catch (error) { db.exec('ROLLBACK'); throw error; }
-  for (const d of plan) if(d.state==='queued') codexDispatcher.schedule(d.native_target);
+  for (const d of plan) if(d.transport==='codex-hub-batch') codexDispatcher.schedule(d.native_target);
   return {delivery:'stored',message:messageView(db.prepare('SELECT * FROM messages WHERE seq=?').get(messageSeq)),
     deliveries:plan.map(d=>({...d,message_seq:messageSeq,error:null}))};
 }
@@ -1206,7 +1206,7 @@ const server = http.createServer(async (req, res) => {
     const path=url.pathname,owner=role==='owner-panel'||role==='owner';
     if (!owner && !registering) requireRule(role);
     if(role.startsWith('agent-')){
-      if(!/^\/v1\/agent\/(me|colleagues|send|ack|inbox|wait|project-task|project-result|ready|result|inspect)$/.test(path) && path!=='/v1/files'){
+      if(!/^\/v1\/agent\/(me|colleagues|send|ack|inbox|wait|signal|project-task|project-result|ready|result|inspect)$/.test(path) && path!=='/v1/files'){
         const dl=path.match(/^\/v1\/files\/([0-9a-f-]{36})\/download$/);
         if(!dl||!cards.canReadFile(role,dl[1])) fail(403,'Not an agent resource');
       }

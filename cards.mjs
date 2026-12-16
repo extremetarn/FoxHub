@@ -3,22 +3,12 @@ import { createProjects } from './projects.mjs';
 import { readRule } from './read-rule.mjs';
 import { claimedGroups, syncColleagues } from './colleague-memory.mjs';
 import { createHandoff } from './handoff.mjs';
+import { decodeCard, deliveryPlan, isBuiltin, takesHandoffs, validCapabilities } from './adapter-policy.mjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const digest = data => createHash('sha256').update(data).digest('hex');
-const builtins = ['owner', 'zcode', 'codex'];
 const publicCols = 'id,name,access,signal,wake,profile,avatar,revision,enabled,self_managed,project_source,introduction,share_local,capabilities';
-// What the adapter behind a card promises about its host. Each is true or a map of options, so a
-// card can declare part of one. Only the owner sets them; a card does not vouch for itself.
-const CAPABILITIES = ['send', 'read_state', 'inspect_delivery', 'list_sessions', 'create_session'];
-const isCapability = option => option === true || (option !== null && typeof option === 'object' && !Array.isArray(option));
-const capabilitiesOf = value => {
-  let parsed = value;
-  if (typeof parsed === 'string') { try { parsed = JSON.parse(parsed); } catch { return {}; } }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-  return Object.fromEntries(Object.entries(parsed).filter(([name, option]) => CAPABILITIES.includes(name) && isCapability(option)));
-};
 const time = () => new Date().toISOString();
 export function createCards({db, fail, messageView, route, requireGroup, send, root, requireRule}) {
   db.exec(`
@@ -64,7 +54,6 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
   }
   db.exec("UPDATE identities SET project_source='native' WHERE access IN ('codex','zcode') AND project_source!='native'");
   const one = db.prepare(`SELECT ${publicCols} FROM identities WHERE id=?`);
-  const decodeCard = row => row && { ...row, capabilities: capabilitiesOf(row.capabilities) };
   const get = id => decodeCard(one.get(id));
   const roleOf = token => db.prepare('SELECT id FROM identities WHERE token_hash=? AND enabled=1').get(digest(token))?.id;
   const projects = createProjects({db, fail, route, get, roleOf, requireGroup});
@@ -113,15 +102,12 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
       if(!target) fail(400,'收件人不在本群或尚未完成绑定');
       const c=get(id);
       if(!c?.enabled) fail(409,c.name+' 已停用，请重新选择');
-      const passive=!c.wake || c.signal==='pull';
-      const [state,transport]=passive ? ['inbox','pull'] :
-        id==='zcode' ? ['pending','extension-queue'] : id==='codex' ? ['queued','codex-hub-batch'] : ['waiting','long-poll'];
-      return {role:id,native_target:target,state,transport};
+      return {role:id,native_target:target,...deliveryPlan(c)};
     });
   }
   function checkIds(ids,groupId) {
     const retained=id=>groupId && db.prepare('SELECT 1 FROM group_agents WHERE group_id=? AND agent=?').get(groupId,id);
-    if(!Array.isArray(ids)||ids.some(id=>typeof id!=='string'||builtins.includes(id)||(!get(id)?.enabled&&!retained(id)))) fail(400,'无效的身份卡');
+    if(!Array.isArray(ids)||ids.some(id=>typeof id!=='string'||isBuiltin(id)||(!get(id)?.enabled&&!retained(id)))) fail(400,'无效的身份卡');
     return [...new Set(ids)];
   }
   function checkRetry(gid,choices) {
@@ -204,14 +190,13 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
     const shareLocal=Number(b.share_local ?? prev?.share_local ?? 0);
     if (id==='owner' && (introduction || shareLocal)) fail(400,'仅助手可以共享名片');
     if(!name||/[\r\n@]/.test(name)||db.prepare('SELECT id FROM identities WHERE name=? COLLATE NOCASE AND id!=?').get(name,id)) fail(400,'显示名称为空、重复或包含 @');
-    const native=builtins.includes(id), access=native ? prev.access : b.access;
+    const native=isBuiltin(id), access=native ? prev.access : b.access;
     const signal=id==='owner'?'panel':b.signal;
     if(!native&&!['http','mcp'].includes(access) || id!=='owner'&&![native?'native':'wait','pull'].includes(signal)) fail(400,'不支持的接入或信号方式');
     const wake=signal!=='pull'&&id!=='owner'&&b.wake===true;
     // Kept as the card is updated, so a later edit does not drop what the owner granted.
-    const capabilities=b.capabilities ?? prev?.capabilities ?? {};
-    if(typeof capabilities!=='object'||capabilities===null||Array.isArray(capabilities)
-      ||Object.entries(capabilities).some(([name,option])=>!CAPABILITIES.includes(name)||!isCapability(option))) fail(400,'不支持的能力声明');
+    const capabilities=b.capabilities===undefined ? prev?.capabilities ?? {} : b.capabilities;
+    if(!validCapabilities(capabilities)) fail(400,'不支持的能力声明');
     const token=!native&&(!prev||b.rotate===true)?randomBytes(32).toString('hex'):null;
     db.prepare(`INSERT INTO identities(id,name,access,signal,wake,profile,avatar,token_hash,enabled,introduction,share_local,capabilities)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,access=excluded.access,
@@ -224,9 +209,10 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
     }
     if (!native) projects.configure(id,prev,b);
     if (id!=='owner' && (native || b.enabled!==false)) requireRule(id);
-    if (token || !wake || b.enabled===false) listeners.delete(id);
+    const card=get(id);
+    if (token || !wake || takesHandoffs(card) || b.enabled===false) listeners.delete(id);
     prune();
-    return {card:get(id),token,...(id==='owner' ? {} : {read_rule:readRule})};
+    return {card,token,...(id==='owner' ? {} : {read_rule:readRule})};
   }
   route('POST',/^\/panel-card$/,(_r,_m,_q,b)=>transaction(()=>save(b)));
   const personalFields = ['name', 'avatar', 'profile', 'introduction'];
@@ -303,7 +289,7 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
     const c=get(id);
     if(!c||id==='owner') fail(403,'需要 Agent 身份');
     const allowed = ['revision', ...personalFields];
-    if (c.self_managed && !builtins.includes(id)) allowed.push(...connectionFields);
+    if (c.self_managed && !isBuiltin(id)) allowed.push(...connectionFields);
     checkCardInput(b, allowed);
     if ((b.signal ?? c.signal) === 'pull' && b.wake) fail(400, '开启闲时唤醒需要同时选择 wait');
     save({...c,avatar:undefined,wake:!!c.wake,enabled:!!c.enabled,...b,id,revision:b.revision});
@@ -314,7 +300,48 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
     if(!g) fail(403,'该接收身份未加入此群');
     return g;
   }
-  const handoff = createHandoff({db, fail, route, transaction, get, scopeOf});
+  // Successful adapter requests show recent contact, never a live /wait listener.
+  function handoffRoute(method,pattern,handler) {
+    route(method,pattern,(id,...args)=>{
+      const result=handler(id,...args);
+      if(takesHandoffs(get(id))) lastSeen.set(id,Date.now());
+      return result;
+    });
+  }
+  const handoff = createHandoff({db, fail, route:handoffRoute, transaction, get, scopeOf});
+
+  // A host outside the conversation sees only scoped counters. Pending hand-offs
+  // are distinct from readable mail and must not advance attempts or leases.
+  const unreadSignal=db.prepare(`SELECT count(*) AS unread_group, max(m.seq) AS unread_latest_seq,
+    max(CASE WHEN d.state IN ('waiting','notified') AND d.transport IS NOT 'pull' THEN m.seq END) AS wake_latest_seq
+    FROM deliveries d JOIN messages m ON m.seq=d.message_seq
+    WHERE d.role=? AND d.native_target=? AND m.group_id=? AND d.state IN ('waiting','notified','inbox','sent')
+      AND (?=0 OR d.state IN ('notified','sent'))
+      AND instr(','||m.acked_by||',',','||?||',')=0`);
+  route('GET',/^\/v1\/agent\/signal$/,async(id,_m,q,_b,_raw,req,res)=>{
+    if(!id.startsWith('agent-')) fail(403,'需要通用身份卡');
+    const timeout=q.get('timeout')??'0';
+    if(q.getAll('timeout').length>1 || !/^(?:[0-9]|1[0-9]|2[0-5])$/.test(timeout)) fail(400,'timeout 必须是 0 到 25 的整数秒');
+    const end=Date.now()+Number(timeout)*1000;
+    const token=req.headers.authorization.slice(7);
+    for(;;){
+      if(res.destroyed) return {};
+      if(roleOf(token)!==id) fail(401,'凭据已失效');
+      const binding=scopeOf(id,q.get('scope_session'));
+      const {scope,group_id}=binding;
+      const card=get(id),plugin=takesHandoffs(card);
+      if(!plugin && timeout!=='0') fail(409,'仅支持交接的插件可用 signal 长轮询');
+      const work=plugin ? handoff.pending(id,binding) : null;
+      if(plugin) lastSeen.set(id,Date.now());
+      const remaining=end-Date.now();
+      if(!plugin || work.handoff_pending || remaining<=0){
+        const signal=unreadSignal.get(id,scope,group_id,+plugin,id);
+        if(!card.wake || card.signal!=='wait' || plugin) signal.wake_latest_seq=null;
+        return {participant:id,scope_session:scope,group_id,...signal,...work};
+      }
+      await delay(Math.min(250,remaining));
+    }
+  });
   route('POST',/^\/v1\/agent\/send$/,(id,_m,_q,b)=>{
     const g=scopeOf(id,b.scope_session);
     return send(id,[null,g.group_id],null,b);
@@ -339,7 +366,8 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
     FROM group_agents a JOIN groups g USING(group_id) LEFT JOIN project_bindings p USING(scope)
     JOIN deliveries d ON d.role=a.agent AND d.native_target=a.scope JOIN messages m ON m.seq=d.message_seq AND m.group_id=g.group_id
     WHERE a.agent=? AND g.archived=0 AND (p.state IS NULL OR p.state='ready') AND (? IS NULL OR a.scope=?) AND m.seq>?
-      AND d.state IN ('waiting','notified','inbox','sent') AND (?=0 OR d.state!='inbox')
+      AND d.state IN ('waiting','notified','inbox','sent')
+      AND (?=0 OR (d.state!='inbox' AND d.transport IS NOT 'pull' AND (?=1 OR d.state!='sent')))
       AND (?=0 OR d.state NOT IN ('waiting','inbox'))
     ORDER BY m.seq LIMIT 51`);
   route('GET',/^\/v1\/agent\/(wait|inbox)$/,async(id,m,q,_b,_raw,req,res)=>{
@@ -349,7 +377,7 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
     if (!Number.isFinite(timeout)) fail(400,'无效的等待时间');
     const end=Date.now()+Math.min(25,Math.max(0,timeout))*1000;
     const token=req.headers.authorization.slice(7);
-    let release;
+    let release,initialTransport;
     try {
       for(;;){
         if(res.destroyed)return {};
@@ -361,12 +389,16 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
         handoff.settle(id,scope);
         // A card that takes hand-offs gets nothing before a ready signal, whichever signal mode
         // it was created with; what was handed over it reads back.
-        const takesHandOffs=!!c.capabilities.send;
-        const rows=inbox.all(id,scope,scope,after,+wait,+takesHandOffs);
+        const plugin=takesHandoffs(c);
+        initialTransport ??= c.adapter.transport;
+        if(c.adapter.transport!==initialTransport) fail(409,'接入方式已变更，请按当前身份卡重新接收');
+        const rows=inbox.all(id,scope,scope,after,+wait,+plugin,+plugin);
         if(!wait||rows.length||Date.now()>=end){
           const messages=rows.slice(0,50).map(row=>({...messageView(row),scope_session:row.scope,project:projectView(row)}));
           if(messages.length) transaction(()=>{
-            const mark=db.prepare("UPDATE deliveries SET state='notified',updated_at=? WHERE message_seq=? AND role=? AND state='waiting'");
+            // A manual pull is also a hand-out. A later switch to a plugin must
+            // not inject an already retrieved, still unacknowledged message.
+            const mark=db.prepare("UPDATE deliveries SET state='notified',updated_at=? WHERE message_seq=? AND role=? AND state IN ('waiting','inbox')");
             for(const msg of messages) mark.run(time(),msg.seq,id);
           });
           const gids=new Set(messages.map(msg=>msg.group_id));
@@ -375,7 +407,7 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
             directories:[...gids].map(gid=>directory(id,gid)),read_rule:readRule};
         }
         // Only a valid request that actually suspends counts as listening.
-        if (!release) release=beginWait(id,scope);
+        if (!plugin && !release) release=beginWait(id,scope);
         await delay(Math.min(300,Math.max(1,end-Date.now())));
       }
     } finally { release?.(); }

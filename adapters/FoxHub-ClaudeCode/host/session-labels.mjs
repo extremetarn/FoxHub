@@ -64,7 +64,7 @@ export function sessionLabel(s,group,config=process.env.CLAUDE_CONFIG_DIR || joi
   const groupName = clean(group);
   // A later rebind must not rename an identifiable conversation.
   const title = meta.title || clean(s.customTitle) || clean(wizard.exec(s.name)?.[1]) || groupName;
-  const kind = s.kind==='interactive' ? '交互' : s.kind==='background' ? '后台' : '会话';
+  const kind = s.kind==='interactive' ? '交互' : s.kind==='background' ? '后台' : s.kind==='desktop' ? '桌面' : '会话';
   const time = stamp(meta.mtimeMs) || (stamp(s.startedAt) && '启动 '+stamp(s.startedAt));
   return [title,kind,time,s.sessionId.slice(0,8)].filter(Boolean).join(' · ');
 }

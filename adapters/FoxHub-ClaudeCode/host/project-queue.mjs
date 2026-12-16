@@ -38,7 +38,7 @@ async function scan(host) {
   } finally { clearTimeout(timer); }
 }
 
-function catalog(db, sessions, allowed, groups) {
+function catalog(db, sessions, allowed, groups, includeSessions) {
   const projects = new Map(), seen = new Set();
   function add(dir) {
     const id = projectId(dir);
@@ -55,7 +55,8 @@ function catalog(db, sessions, allowed, groups) {
     const dir = allowed.length ? allowed.find(item => sameDir(item, s.cwd)) : s.cwd;
     if (!dir) continue;
     seen.add(s.sessionId);
-    add(dir).sessions.push({ session_id:s.sessionId, title:sessionLabel(s,groups.get(s.sessionId)) });
+    const project=add(dir);
+    if (includeSessions) project.sessions.push({ session_id:s.sessionId, title:sessionLabel(s,groups.get(s.sessionId)) });
   }
   const items = [...projects.values()].map(row => row.project);
   if (items.length > 500 || items.some(p => p.sessions.length > 500) ||
@@ -133,8 +134,14 @@ export function projectQueue({ db, reader, creator, allowed = [], report = () =>
   return async function handle(task) {
     if (task.type === 'list_projects') {
       try {
-        const [sessions,groups] = await Promise.all([scan(reader),groupNames().catch(()=>new Map())]);
-        return {task_id:task.task_id, projects:catalog(db,sessions,allowed,groups)};
+        // With explicit roots a projects-only request needs no CLI or Desktop scan.
+        // In discovery mode only the working directories leave the scanner.
+        const include=task.include_sessions!==false;
+        const [sessions,groups] = await Promise.all([
+          include || !allowed.length ? scan(reader) : [],
+          include ? groupNames().catch(()=>new Map()) : null
+        ]);
+        return {task_id:task.task_id, projects:catalog(db,sessions,allowed,groups,include)};
       }
       catch { return answer(task,'scan'); }
     }

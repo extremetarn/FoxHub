@@ -73,14 +73,15 @@ Copy-Notice 'Microsoft.Web.WebView2' 'NOTICE.txt' 'WebView2-notices'
 
 # Only the application files below can enter the portable archive.
 $files = @(
-    'attachments.mjs','codex-executable.mjs','adapter-validate.mjs','agent.mjs','cards.mjs','checkpoint-input.mjs',
+    'attachments.mjs','codex-executable.mjs','adapter-policy.mjs','adapter-validate.mjs','agent.mjs','cards.mjs','checkpoint-input.mjs',
     'codex-adapter.mjs','codex-catalog.mjs','codex-desktop-client.mjs','codex-project-session.mjs',
     'codex-dispatcher.mjs','codex-hub-wake.mjs','codex-lifecycle.mjs','codex-rpc.mjs',
     'config.mjs','handoff.mjs','mcp.mjs','projects.mjs','retry.mjs','server.mjs','LICENSE',
     'colleague-memory.mjs','private-markdown.mjs','colleague-tools.mjs','read-rule.mjs',
     'codex-unread-hook.mjs','codex-hooks.mjs',
     'panel/index.html','panel/app.js','panel/style.css','panel/mark.png','panel/valley.svg',
-    'examples/demo.mjs','examples/echo.mjs','examples/project-host.mjs','docs/agents.md'
+    'examples/demo.mjs','examples/echo.mjs','examples/project-host.mjs','examples/agent-plugin.mjs',
+    'docs/agents.md','adapters/CONTRACT.md'
 )
 foreach ($file in $files) {
     $dest = Join-Path $bundle 'hub' $file

@@ -42,8 +42,19 @@ export function createProjects({db, fail, route, get, roleOf, requireGroup}) {
     if (Buffer.byteLength(JSON.stringify(normalized))>512*1024) fail(400,'项目清单过大');
     return normalized;
   }
+  const allows = (card, mode) => card?.adapter?.project_modes.includes(mode);
+  const visible = (card, items) => allows(card,'existing') ? items : items.map(p=>({...p,sessions:[]}));
   const published = id => JSON.parse(db.prepare('SELECT items FROM project_catalogs WHERE agent=?').get(id)?.items ?? '[]');
   const live = new Map(), waiting = new Map();
+  // A capability change cannot undo an existing binding. It does retire unfinished
+  // creation leases permanently, even if the owner grants the capability again.
+  const revokeCreation = db.prepare("UPDATE project_bindings SET state='revoked',claim=NULL,lease=0,error='新建会话权限已关闭，请重新选择' " +
+    "WHERE mode='new' AND state IN ('creating','failed') AND scope IN (SELECT scope FROM group_agents WHERE agent=?)");
+  // Older versions accepted new-session requests without checking the capability.
+  for (const {agent} of db.prepare("SELECT DISTINCT agent FROM group_agents JOIN project_bindings USING(scope) " +
+    "WHERE mode='new' AND state IN ('creating','failed')").all()) {
+    if (!allows(get(agent),'new')) revokeCreation.run(agent);
+  }
   function configure(id, prev, body) {
     const source = body.project_source === undefined ? prev?.project_source ?? 'none' : body.project_source;
     if (!['none','published','host'].includes(source)) fail(400,'请选择有效的项目列表读取方式');
@@ -58,11 +69,14 @@ export function createProjects({db, fail, route, get, roleOf, requireGroup}) {
     db.prepare('UPDATE identities SET project_source=? WHERE id=?').run(source,id);
     if (prev && prev.project_source !== source) {
       db.prepare("UPDATE project_bindings SET state='revoked',error='项目来源已改变，请重新选择',claim=NULL WHERE state!='ready' AND scope IN (SELECT scope FROM group_agents WHERE agent=?)").run(id);
+    } else if (prev && allows(prev,'new') && !allows(get(id),'new')) {
+      revokeCreation.run(id);
     }
   }
   function snapshot(c, items) {
-    const data = JSON.stringify([c.id,c.revision,items]);
-    return {projects:items,catalog_version:createHash('sha256').update(data).digest('hex'),revision:c.revision};
+    const projects=visible(c,items);
+    const data = JSON.stringify([c.id,c.revision,projects]);
+    return {projects,catalog_version:createHash('sha256').update(data).digest('hex'),revision:c.revision};
   }
   function current(c) {
     if (c.project_source === 'published') return snapshot(c,published(c.id));
@@ -82,7 +96,9 @@ export function createProjects({db, fail, route, get, roleOf, requireGroup}) {
       let resolve;
       const promise=new Promise(done=>{resolve=done;});
       const timer=setTimeout(()=>op.finish({error:'项目宿主未响应，请启动项目适配器后刷新'}),9000);
-      op={revision:c.revision,promise,task:{task_id:randomUUID(),type:'list_projects'},finish:result=>{
+      const task={task_id:randomUUID(),type:'list_projects'};
+      if (!allows(c,'existing')) task.include_sessions=false;
+      op={revision:c.revision,promise,task,finish:result=>{
         clearTimeout(timer);
         waiting.delete(id);
         resolve(result);
@@ -104,12 +120,13 @@ export function createProjects({db, fail, route, get, roleOf, requireGroup}) {
     'WHERE a.agent=? AND p.session_id=? AND g.archived=0 AND a.scope<>?');
   function bind(id, scope, choice) {
     fields(choice,['project_id','catalog_version','mode','session_id']);
-    const list=current(get(id));
+    const c=get(id), list=current(c);
     if (list.catalog_version!==choice.catalog_version) fail(409,'项目已更新，请刷新后重新选择');
     const project=list.projects.find(p=>p.project_id===choice.project_id);
     if (!project) fail(400,'该身份卡未提供此项目');
     const {mode,session_id}=choice;
     if (!['project','new','existing'].includes(mode)) fail(400,'未知的项目绑定方式');
+    if (!allows(c,mode)) fail(403,'身份卡未授权此项目绑定方式');
     if (mode==='existing') {
       if (!project.sessions.some(s=>s.session_id===session_id)) fail(400,'会话不在选定项目中');
       if (occupied.get(id,session_id,scope)) fail(409,'该身份的会话已绑定其他群');
@@ -129,6 +146,7 @@ export function createProjects({db, fail, route, get, roleOf, requireGroup}) {
       op.claimed=true;
       return op.task;
     }
+    if (!allows(c,'new')) return null;
     const row=outstanding.get(c.id,Date.now());
     if (!row) return null;
     const task_id=randomUUID();
@@ -152,13 +170,13 @@ export function createProjects({db, fail, route, get, roleOf, requireGroup}) {
   });
   route('POST', /^\/v1\/agent\/project-result$/, (id,_m,_q,b,_raw,req)=>{
     if (roleOf(req.headers.authorization.slice(7))!==id) fail(401,'凭据已失效');
-    const task=label(b.task_id), op=waiting.get(id);
+    const task=label(b.task_id), op=waiting.get(id), c=get(id);
     const error=b.error===undefined ? null : label(b.error,240);
-    if (op?.claimed && op.task.task_id===task && op.revision===get(id).revision) {
+    if (op?.claimed && op.task.task_id===task && op.revision===c.revision) {
       fields(b,error?['task_id','error']:['task_id','projects']);
       if (error) op.finish({error});
       else {
-        const data=snapshot(get(id),catalog(b.projects));
+        const data=snapshot(c,catalog(b.projects));
         const expires=Date.now()+300000;
         live.set(id,{...data,expires});
         setTimeout(()=>{if(live.get(id)?.expires===expires)live.delete(id);},300000).unref();
@@ -169,7 +187,7 @@ export function createProjects({db, fail, route, get, roleOf, requireGroup}) {
     const pending=db.prepare("SELECT p.scope FROM project_bindings p JOIN group_agents a USING(scope) " +
       "JOIN groups g USING(group_id) WHERE a.agent=? AND g.archived=0 AND p.claim=? AND p.lease>? AND p.state='creating'")
       .get(id,task,Date.now());
-    if (!pending) fail(409,'项目任务不存在、已过期或已被撤销');
+    if (!pending || !allows(c,'new')) fail(409,'项目任务不存在、已过期或已被撤销');
     fields(b,error?['task_id','error']:['task_id','session_id']);
     const session=error ? null : label(b.session_id);
     const reason=error || (occupied.get(id,session,pending.scope) ? '该会话已绑定其他群' : null);
@@ -179,14 +197,14 @@ export function createProjects({db, fail, route, get, roleOf, requireGroup}) {
     return {saved:true};
   });
   route('POST', /^\/panel-retry-project$/, (_r,_m,_q,b)=>{
-    const g=requireGroup(b.group_id);
-    if (g.revision!==b.revision || typeof b.agent!=='string' || !get(b.agent)?.enabled || get(b.agent).project_source==='none')
-      fail(409,'群成员或项目来源已变更');
+    const g=requireGroup(b.group_id), c=typeof b.agent==='string' && get(b.agent);
+    if (g.revision!==b.revision || !c?.enabled || c.project_source==='none' || !allows(c,'new'))
+      fail(409,'群成员、项目来源或新建会话权限已变更');
     const retry=db.prepare("UPDATE project_bindings SET state='creating',error=NULL,lease=0 WHERE state='failed' " +
       "AND scope=(SELECT scope FROM group_agents WHERE group_id=? AND agent=?)")
       .run(g.group_id,b.agent);
     if (!retry.changes) fail(409,'请刷新群成员或重新选择项目');
     return {saved:true};
   });
-  return {configure, published, bindings, bind};
+  return {configure, published:id=>visible(get(id),published(id)), bindings, bind};
 }

@@ -6,6 +6,7 @@
 // runs against this hub.
 import { randomBytes } from 'node:crypto';
 import { sessionInstructions } from './read-rule.mjs';
+import { takesHandoffs } from './adapter-policy.mjs';
 import { REJECT_MAX_ATTEMPTS, REJECT_WINDOW_MS, rejectRetryAt } from './retry.mjs';
 
 // Every claim of a hand-off gets a token. A receipt presents it to show which attempt it belongs to.
@@ -22,7 +23,7 @@ const HAND_OFF_BATCH = 20;
 const time = () => new Date().toISOString();
 // Adapter reasons are free text. Keep a short lowercase code that is safe to store and show.
 const reasonCode = value => String(value ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60);
-const declared = (card, name) => !!(card?.capabilities?.[name]);
+const declared = (card, name) => name==='send' ? takesHandoffs(card) : !!card?.capabilities?.[name];
 
 export function createHandoff({ db, fail, route, transaction, get, scopeOf }) {
   try { db.exec('ALTER TABLE deliveries ADD COLUMN inspection TEXT'); } catch { /* column exists */ }
@@ -38,15 +39,27 @@ export function createHandoff({ db, fail, route, transaction, get, scopeOf }) {
     return `${sessionInstructions}\n${profile}\n── [FoxHub·群「${m.group_name ?? m.group_id}」(group_id=${m.group_id})·${m.sender}] seq=${seq}：${m.body}${note}\n（经适配器交接通道打包投递，正文与附件信息已全文冻结；接收会话 scope_session=${scope}，逐条处理后 hub_ack，若 ack 受限可回复说明）`;
   }
 
-  // Moves along what only time can move, whenever the card's routes are touched: a rejection whose
+  // A signal can advertise a due retry without issuing a new attempt. Keep its
+  // eligibility identical to settle(), even at the attempt/time limits.
+  const retryDue = `transport='hand-off:none' AND state='rejected' AND retry_at IS NOT NULL AND retry_at<=?
+    AND rej_attempts < ? AND first_rejected_at > ?`;
+  const retryBounds = at => [new Date(at).toISOString(), REJECT_MAX_ATTEMPTS, new Date(at - REJECT_WINDOW_MS).toISOString()];
+  const countPending = db.prepare(`SELECT count(*) AS handoff_pending, max(m.seq) AS handoff_latest_seq
+    FROM deliveries d JOIN messages m ON m.seq=d.message_seq
+    WHERE d.role=? AND d.native_target=? AND m.group_id=? AND instr(','||m.acked_by||',',','||?||',')=0
+      AND (d.state IN ('waiting','inbox') OR (${retryDue}))`);
+  function pending(id, {scope,group_id}) {
+    return countPending.get(id, scope, group_id, id, ...retryBounds(Date.now()));
+  }
+
+  // Moves along what only time can move when an adapter claims or reports work: a rejection whose
   // next retry has come due gets a new attempt and waits for the next ready; a hand-off nobody
   // reported on is settled as unknown.
   function settle(id, scope) {
-    const t = time(), at = Date.now();
-    db.prepare(`UPDATE deliveries SET state='waiting', transport=NULL, error=NULL, attempt=?, retry_at=NULL, updated_at=?
-      WHERE role=? AND (? IS NULL OR native_target=?) AND state='rejected' AND retry_at IS NOT NULL AND retry_at<=?
-        AND rej_attempts < ? AND first_rejected_at > ?`)
-      .run(randomBytes(9).toString('base64url'), t, id, scope, scope, t, REJECT_MAX_ATTEMPTS, new Date(at - REJECT_WINDOW_MS).toISOString());
+    const at = Date.now(), t = new Date(at).toISOString();
+    db.prepare(`UPDATE deliveries SET state='waiting', transport='hand-off', error=NULL, attempt=lower(hex(randomblob(12))), retry_at=NULL, updated_at=?
+      WHERE role=? AND (? IS NULL OR native_target=?) AND ${retryDue}`)
+      .run(t, id, scope, scope, ...retryBounds(at));
     db.prepare(`UPDATE deliveries SET state='unknown', error=COALESCE(error,'')||'hand-off-lease-expired', attempt=NULL, updated_at=?
       WHERE role=? AND (? IS NULL OR native_target=?) AND state='handed' AND updated_at<?`)
       .run(t, id, scope, scope, new Date(at - HAND_OFF_LEASE_MS).toISOString());
@@ -61,6 +74,8 @@ export function createHandoff({ db, fail, route, transaction, get, scopeOf }) {
     const binding = scopeOf(id, body.scope_session);
     const card = get(id);
     if (!declared(card, 'send')) fail(409, '该身份卡未声明 send 能力，无法交接');
+    const limit = body.limit === undefined ? HAND_OFF_BATCH : body.limit;
+    if (!Number.isInteger(limit) || limit < 1 || limit > HAND_OFF_BATCH) fail(400, 'limit 必须是 1 到 20 的整数');
     if (body.target !== undefined && (typeof body.target !== 'object' || body.target === null)) fail(400, 'target 必须是对象');
     const status = body.target?.status ?? 'unknown';
     if (!TARGET_STATUS.includes(status)) fail(400, 'target.status 必须是 idle、busy、waiting 或 unknown');
@@ -77,14 +92,14 @@ export function createHandoff({ db, fail, route, transaction, get, scopeOf }) {
       WHERE d.role=? AND d.native_target=? AND d.state IN ('waiting','inbox') AND g.archived=0
         AND instr(','||m.acked_by||',',','||?||',')=0 ORDER BY m.seq LIMIT ?`).all(id, binding.scope, id, HAND_OFF_BATCH + 1);
     const handed = [];
-    for (const row of rows.slice(0, HAND_OFF_BATCH)) {
+    for (const row of rows.slice(0, limit)) {
       // The attempt is bound to the delivery here; every receipt about it has to present it.
       const attempt = row.attempt ?? randomBytes(9).toString('base64url');
       db.prepare("UPDATE deliveries SET state='handed', transport='hand-off', error=NULL, attempt=?, updated_at=? WHERE rowid=?")
         .run(attempt, time(), row.rowid);
       handed.push({ seq: row.seq, attempt, prompt: promptOf(row.seq, binding.scope, card.profile || '') });
     }
-    return { handed, has_more: rows.length > HAND_OFF_BATCH };
+    return { handed, has_more: rows.length > limit };
   }));
 
   route('POST', /^\/v1\/agent\/result$/, (id, _m, _q, body) => transaction(() => {
@@ -148,5 +163,5 @@ export function createHandoff({ db, fail, route, transaction, get, scopeOf }) {
     return { state: row.inspection ?? 'unobservable', attempt: row.attempt ?? undefined };
   });
 
-  return { settle };
+  return { settle, pending };
 }

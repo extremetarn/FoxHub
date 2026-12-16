@@ -49,6 +49,13 @@ async function main() {
   const pause=ms=>delay(ms,undefined,{signal:stop.signal}).catch(()=>{});
   try {
     for (const g of current.groups) trace(g,session,'watch.start',null,lease.owner);
+    const startup=event==='SessionStart' && input.source!=='fork';
+    const started=startup ? db.prepare('SELECT changed FROM sessions WHERE session=? AND parent=? AND closed=0')
+      .get(session,parent)?.changed : 0;
+    // On resume an older engine's notification cursor cannot suppress a
+    // still-unacknowledged backlog. Only the first successful poll starts at 0.
+    const initial=new Set(started ? current.groups.map(g=>g.bindingKey) : []);
+    if (started) await pause(1200);
     let failures=0;
     while (!stop.signal.aborted && lease.current()) {
       if (current.card?.id!==card || !current.card.wake || current.card.signal!=='wait') break;
@@ -82,15 +89,17 @@ async function main() {
       const round=new AbortController();
       const signal=AbortSignal.any([stop.signal,round.signal]);
       const pages=await Promise.all(current.groups.map(async group=>{
-        const after=notifiedThrough(group);
+        const first=initial.has(group.bindingKey);
+        const after=first ? 0 : notifiedThrough(group);
         const query=new URLSearchParams({scope_session:group.scope,after,timeout:20});
         trace(group,session,'wait.begin',after,lease.owner);
         try {
           const page=await hub('/v1/agent/wait?'+query,{timeout:26000,signal});
+          initial.delete(group.bindingKey);
           if (!page.messages?.length) return {group,rows:[]};
           trace(group,session,'wait.return',page.messages[0].seq,lease.owner);
           round.abort(); // Don't wait another 20s for a quiet sibling group.
-          return {group,rows:page.messages};
+          return {group,rows:page.messages,first};
         } catch {
           if (!signal.aborted) trace(group,session,'wait.error',null,lease.owner);
           return null;
@@ -117,7 +126,7 @@ async function main() {
       const notices=[];
       for (const page of pages.filter(Boolean)) {
         const g=current.groups.find(x=>x.bindingKey===page.group.bindingKey);
-        if (g && page.rows.length && claimNotice(g,session,page.rows,'wake.pending',lease)) notices.push(g);
+        if (g && page.rows.length && claimNotice(g,session,page.rows,'wake.pending',lease,page.first?started:0)) notices.push(g);
       }
       if (notices.length) {
         // Record first, then let Node flush stderr normally. A process exit

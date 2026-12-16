@@ -35,7 +35,7 @@ export function notifiedThrough(group) {
   return store().prepare("SELECT coalesce(max(seq),0) AS cursor FROM notices WHERE key=? AND stage<>'ack_only'").get(group.bindingKey).cursor;
 }
 
-export function claimNotice(group,session,rows,source,lease) {
+export function claimNotice(group,session,rows,source,lease,started=0) {
   const seqs = rows.filter(m=>m.group_id===group.group_id && m.scope_session===group.scope &&
     Number.isSafeInteger(m.seq) && m.seq>0 && (!m.project?.session_id || m.project.session_id===session)).map(m=>m.seq);
   if (!seqs.length) return false;
@@ -46,8 +46,12 @@ export function claimNotice(group,session,rows,source,lease) {
     const key=group.bindingKey;
     if (!group.project && !db.prepare('SELECT 1 FROM pins WHERE card=? AND gid=? AND scope=? AND session=? AND generation=?')
       .get(group.cardId,group.group_id,group.scope,session,group.pinGeneration)) return false;
-    const record=db.prepare("INSERT OR IGNORE INTO notices VALUES(?,?,'pending',?)");
-    const added=seqs.filter(seq=>record.run(key,seq,now).changes);
+    // An earlier engine may have exited after a signal, before any read.
+    // Re-arm only those still in the live inbox, once per engine, never ACKs.
+    const record=db.prepare(`INSERT INTO notices VALUES(?,?,'pending',?)
+      ON CONFLICT(key,seq) DO UPDATE SET stage='pending',at=excluded.at
+      WHERE notices.stage IN ('pending','read') AND notices.at<?`);
+    const added=seqs.filter(seq=>record.run(key,seq,now,started).changes);
     for (const seq of added) trace(group,session,source,seq,lease?.owner);
     if (added.length) return true;
     // A later prompt or resume can surface an unacknowledged signal.

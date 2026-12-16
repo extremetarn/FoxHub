@@ -35,6 +35,21 @@ test('root labels do not expose the drive and discovery alone cannot authorize c
   assert.equal(calls,0);
 });
 
+test('project-only catalogs do not publish session IDs or titles and skip scans for explicit roots',async t=>{
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  const calls=[];
+  const reader={async listSessions(){calls.push('scan');return {sessions:[{cwd:dir,sessionId:'private',customTitle:'secret'}]};}};
+  const groupNames=async()=>{calls.push('names');return new Map();};
+  const restricted={...catalog,include_sessions:false};
+  const list=allowed=>projectQueue({db,reader,allowed,groupNames})(restricted);
+  const expected=[{project_id:task.project_id,name:'test',sessions:[]}];
+  assert.deepEqual((await list([dir])).projects,expected);
+  assert.deepEqual(calls,[]);
+  assert.deepEqual((await list([])).projects,expected);
+  assert.deepEqual(calls,['scan']);
+});
+
 test('a stalled CLI returns a safe project error before the nine-second panel deadline',async t=>{
   const db=new DatabaseSync(':memory:');
   t.after(()=>db.close());
@@ -136,7 +151,7 @@ async function eventually(fn, timeout=5000) {
   throw Error('Test condition timed out');
 }
 
-test('managed host: one worker, live Hub catalog while create is busy, crash recovery and graceful stop',async t=>{
+async function service(t) {
   const hub=await fixture();
   let stop;
   t.after(async()=>{try{await stop?.();}finally{hub.close();}});
@@ -147,7 +162,8 @@ test('managed host: one worker, live Hub catalog while create is busy, crash rec
   for (const f of ['project-queue.mjs','project-host.mjs','session-labels.mjs']) copyFileSync(join(import.meta.dirname,f),join(host,f));
   for (const f of ['config.mjs','state.mjs']) copyFileSync(join(import.meta.dirname,'..','lib',f),join(lib,f));
   const project = join(hub.dir,'my test project');mkdirSync(project);
-  const env={...process.env,FOXHUB_STATE:hub.dir,FOXHUB_CREDENTIAL_DIR:join(home,'private'),FOXHUB_TOKEN:token,
+  const env={...process.env,HOME:home,USERPROFILE:home,CLAUDE_CONFIG_DIR:join(home,'.claude'),
+    FOXHUB_STATE:hub.dir,FOXHUB_CREDENTIAL_DIR:join(home,'private'),FOXHUB_TOKEN:token,
     FOXHUB_SLOT:'test',FOXHUB_URL:hub.url};
   writeFileSync(join(host,'claude-host.mjs'),[
     "import { existsSync, appendFileSync, unlinkSync } from 'node:fs';",
@@ -157,6 +173,12 @@ test('managed host: one worker, live Hub catalog while create is busy, crash rec
     "  async createSession(){appendFileSync('test-started','x');",
     "  await new Promise(ok=>setTimeout(ok,3400));return {sessionId:'test-session'};}",
     "}}"
+  ].join('\n'));
+  // Never enumerate real processes or open a Desktop URI.
+  writeFileSync(join(host,'desktop-wake.mjs'),[
+    "import { appendFileSync } from 'node:fs';",
+    "export const desktopReader=cli=>cli;",
+    "export const createDesktopWake=()=>async()=>appendFileSync('desktop-poll',process.argv[2]+'\\n');"
   ].join('\n'));
   const cli=async(...args)=>{
     try {
@@ -170,6 +192,77 @@ test('managed host: one worker, live Hub catalog while create is busy, crash rec
     }
   };
   stop=()=>cli('stop');
+  return {hub,home,cli,project,token,card,env};
+}
+
+test('login owns the slot before Hub startup, can stop while waiting and resumes the same generation',async t=>{
+  const {hub,cli,project,card,env,home}=await service(t);
+  const state=join(home,'late-hub');
+  mkdirSync(state);
+  env.FOXHUB_STATE=state;
+  const args=['--project',project];
+  const pair=await Promise.all([cli('login',...args),cli('login',...args)]);
+  assert.equal(pair.filter(x=>x.error==='already_running').length,1);
+  const waiting=pair.find(x=>x.state==='waiting_for_hub');
+  assert.ok(waiting);
+  assert.equal(waiting.worker,null);
+  assert.equal((await cli('status')).generation,waiting.generation);
+  assert.equal((await cli('start',...args)).error,'already_running');
+  assert.equal((await cli('stop')).state,'stopped');
+  const again=await cli('login',...args);
+  assert.equal(again.state,'waiting_for_hub');
+  assert.notEqual(again.generation,waiting.generation);
+  copyFileSync(join(hub.dir,'connection.json'),join(state,'connection.json'));
+  const ready=await eventually(async()=>{
+    const r=await cli('status');
+    return r.state==='listening' && r;
+  },9000);
+  assert.equal(ready.generation,again.generation);
+  assert.equal(ready.pid,again.pid);
+  assert.equal(ready.card,card.id);
+  assert.ok(ready.worker>0);
+  assert.equal((await hub.api('/panel-agent-projects?id='+card.id)).projects.length,1);
+  env.FOXHUB_SLOT='other';
+  try { assert.equal((await cli('start',...args)).error,'already_running'); }
+  finally { env.FOXHUB_SLOT='test'; }
+  assert.equal((await cli('stop')).state,'stopped');
+});
+
+test('missing or revoked credentials cannot activate a login worker or cause a restart loop',async t=>{
+  const {cli,project,token,env,hub,card}=await service(t);
+  const login=()=>cli('login','--project',project);
+  delete env.FOXHUB_TOKEN;
+  assert.equal((await login()).error,'credential_unavailable');
+  assert.equal((await cli('status')).state,'stopped');
+  env.FOXHUB_TOKEN='0'.repeat(64);
+  assert.equal((await login()).error,'credential_rejected');
+  env.FOXHUB_TOKEN=token;
+  const active=await login();
+  assert.equal(active.state,'listening');
+  await hub.api('/panel-card',{...card,rotate:true});
+  const stopped=await eventually(async()=>{
+    const r=await cli('status');
+    return r.state==='stopped' && r;
+  },7000);
+  assert.equal(stopped.generation,active.generation);
+  assert.equal(stopped.error,'credential_rejected');
+  assert.equal(stopped.restarts,0);
+  assert.equal(stopped.worker,null);
+});
+
+test('foreground run and --once forward the Desktop option to the verified worker', {skip:process.platform!=='win32'},async t=>{
+  const {cli,project,home}=await service(t);
+  const args=['--desktop-wake','--project',project];
+  const foreground=cli('run',...args);
+  await eventually(async()=> (await cli('status')).state==='listening');
+  assert.equal((await cli('stop')).state,'stopped');
+  assert.equal((await foreground).desktop_wake,true);
+  assert.equal((await cli('--once',...args)).desktop_wake,true);
+  assert.deepEqual([...new Set(readFileSync(join(home,'desktop-poll'),'utf8').trim().split('\n'))],['run','--once']);
+});
+
+test('managed host: one worker, live Hub catalog while create is busy, crash recovery and graceful stop',async t=>{
+  const {hub,home,cli,project,token,card,env}=await service(t);
   const started=await cli('start','--project',project);
   assert.equal(started.state,'listening',JSON.stringify(started));
   assert(Number.isInteger(started.worker) && started.worker>0 && started.pid!==started.worker);

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Opt-in. Real Claude Code in headless stream-json mode, real hooks, MCP and
 // disposable Hub. Only the model is a loopback fixture. Never test a live card.
-// node test/cli-probe.mjs --run [--executable <absolute-path>] [--hold-first|--skip-first] [--rebind] [--long] [--control]
+// node test/cli-probe.mjs --run [--executable <absolute-path>] [--backlog] [--hold-first|--skip-first] [--rebind] [--long] [--control]
+// --backlog queues a separate row before launch. Only an SDK initialize frame
+// is sent to stdin. A SessionStart wake must drive the first full MCP cycle.
 // --hold-first reads without acknowledging. --skip-first deliberately uses
 // no tools on the first wake, so rearming must work without PostToolUse.
 // --rebind moves an active published project target away and back. Deliver
@@ -127,7 +129,7 @@ async function until(check, ms) {
 
 async function probe(root, env, hub, command, prefix) {
   const session=randomUUID();
-  const rebind=opt('rebind'), alternate=randomUUID();
+  const backlog=opt('backlog'), rebind=opt('rebind'), alternate=randomUUID();
   const catalog=rebind ? {project_source:'published',projects:[{project_id:'probe',name:'Probe',sessions:[
     {session_id:session,title:'Active CLI'}, {session_id:alternate,title:'Other session'}
   ]}]} : {};
@@ -165,8 +167,17 @@ async function probe(root, env, hub, command, prefix) {
   // Panel state alone lingers four seconds after a wait has ended.
   const hasWait=db.prepare("SELECT 1 FROM events e JOIN leases l ON e.attempt=l.owner WHERE e.session=? AND e.scope=? AND e.id>? AND e.event='wait.begin' AND l.expires>?");
   const armed=async(after=0)=>!!hasWait.get(session,scope,after,Date.now()) && await listening();
-  let test=null, turns=0, child, wrongSession=false;
-  const server=apiStub(messages=>test ? respond(test,scope,messages) : null);
+  let test=null, turns=0, child, wrongSession=false, userInputs=0, initialized=false;
+  const initializeId=randomUUID();
+  const server=apiStub(messages=>{
+    if (!test) return null;
+    if (test.backlog && test.stage==='idle' && (!initialized || !traces().some(e=>
+      e.scope===scope && e.seq===test.seq && e.event==='wake.pending'))) {
+      test.issue='unexpected model request before startup wake';
+      return null;
+    }
+    return respond(test,scope,messages);
+  });
   server.listen(0,'127.0.0.1');
   await once(server,'listening');
   env.ANTHROPIC_BASE_URL='http://127.0.0.1:'+server.address().port;
@@ -175,10 +186,22 @@ async function probe(root, env, hub, command, prefix) {
     '--no-session-persistence','--disable-slash-commands','--tools','','--allowedTools',allowed,
     '--system-prompt','Offline event probe','--model','claude-sonnet-4-6','--session-id',session,
     '--print','--verbose','--input-format','stream-json','--output-format','stream-json'];
-  const input=text=>child.stdin.write(JSON.stringify({type:'user',session_id:session,
-    message:{role:'user',content:text},parent_tool_use_id:null})+'\n');
+  const input=text=>{
+    userInputs++;
+    child.stdin.write(JSON.stringify({type:'user',session_id:session,
+      message:{role:'user',content:text},parent_tool_use_id:null})+'\n');
+  };
   const received = seq => hub.db.prepare("SELECT acked_by FROM messages WHERE seq=?").get(seq)?.acked_by?.split(',').includes(id);
   try {
+    if (backlog) {
+      const {message}=await hub.api('/v1/groups/'+group+'/send',{body:'backlog-'+randomUUID(),mentions:[id]});
+      const state=hub.db.prepare('SELECT state FROM deliveries WHERE message_seq=? AND role=? AND native_target=?')
+        .get(message.seq,id,scope)?.state;
+      report('backlog.queued',{seq:message.seq,state,beforeLaunch:true});
+      if (state!=='waiting' || received(message.seq) || traces().some(e=>e.event==='watch.start')) return false;
+      test={backlog:true,rows:[message],seq:message.seq,reply:'reply-'+randomUUID(),stage:'idle',mode:'auto',
+        projectSession:rebind ? session : null};
+    }
     child=spawn(command,args,{env,cwd:dir,windowsHide:true,stdio:'pipe'});
     child.on('error',()=>{wrongSession=true;});
     child.stdin.on('error',()=>{});
@@ -187,12 +210,38 @@ async function probe(root, env, hub, command, prefix) {
       let m;
       try { m=JSON.parse(line); } catch { return; }
       if (m.session_id && m.session_id!==session) wrongSession=true;
+      if (m.type==='control_response' && backlog && m.response?.request_id===initializeId) {
+        initialized=m.response.subtype==='success';
+        report('backlog.initialize',{initialized});
+      }
       if (m.type==='result') {
         if (m.is_error && test) test.issue='CLI error';
         turns++;report('turn.end',{turns,error:!!m.is_error});
       }
     });
-    input('initialization');
+    if (backlog) {
+      child.stdin.write(JSON.stringify({type:'control_request',request_id:initializeId,request:{subtype:'initialize'}})+'\n');
+      const {seq}=test;
+      await until(()=>test.issue || test.stage==='done' && turns>0 || child.exitCode!==null,18000);
+      const evidence=traces().filter(e=>e.scope===scope);
+      const signals=evidence.filter(e=>e.event==='wake.pending' && e.seq===seq);
+      const start=evidence.some(e=>e.event==='hook.SessionStart' && e.id<signals[0]?.id);
+      const taken=evidence.some(e=>e.event==='wait.return' && e.seq===seq && e.id<signals[0]?.id &&
+        e.attempt===signals[0].attempt);
+      const readEvent=evidence.find(e=>e.event==='read' && e.seq===seq && e.id>signals[0]?.id);
+      const ackEvent=evidence.find(e=>e.event==='ack' && e.seq===seq && e.id>readEvent?.id);
+      const read=!!test.read && !!readEvent, acked=received(seq) && !!ackEvent;
+      const replyRow=hub.db.prepare('SELECT seq FROM messages WHERE sender=? AND group_id=? AND body=?')
+        .get(id,group,test.reply);
+      const reply=!!replyRow && evidence.some(e=>e.event==='send' && e.seq===replyRow.seq && e.id>ackEvent?.id);
+      const rearmed=signals.length===1 && await until(()=>armed(signals[0].id),5000);
+      const passed=initialized && !userInputs && start && taken && read && acked && reply && rearmed && turns===1 &&
+        test.stage==='done' && !test.issue && !wrongSession;
+      report('backlog.outcome',{seq,initialized,start,taken,signals:signals.length,read,acked,reply,rearmed,turns,
+        userInputs,stage:test.stage,issue:test.issue,passed});
+      if (!passed) return false;
+      test=null;
+    } else input('initialization');
     if (!await until(async()=>turns>0 && !wrongSession && await armed(),15000)) {
       report('initial hook unavailable',{turns,wrongSession,exit:child.exitCode});return false;
     }
@@ -323,4 +372,4 @@ if (opt('run')) {
   report('headless CLI only',{model:'local stub',hub:'temporary'});
   try { if (!await run()) process.exitCode=2; }
   catch (e) { report('probe failed',{code:e.code || e.name}); process.exitCode=1; }
-} else console.log('Opt-in: node test/cli-probe.mjs --run [--executable <absolute-path>] [--hold-first|--skip-first] [--rebind] [--long] [--control]');
+} else console.log('Opt-in: node test/cli-probe.mjs --run [--executable <absolute-path>] [--backlog] [--hold-first|--skip-first] [--rebind] [--long] [--control]');

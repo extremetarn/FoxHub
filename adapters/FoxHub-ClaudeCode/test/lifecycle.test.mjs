@@ -42,6 +42,27 @@ test('plain chats are opt-in, forks, missing IDs and unrelated sessions cannot t
   assert.equal((await r.read())[0].seq,msg.seq);
 });
 
+test('resume context cannot consume the watcher cursor before a turn starts',async t=>{
+  const r=await setup(t);
+  await r.bind();
+  const first=await r.send();
+  const startup=watch=>done(r.hook(watch,'SessionStart',r.session,{source:'resume'}));
+  assert.equal((await startup(false)).out,'');
+  assert.equal(r.f.db.prepare('SELECT state FROM deliveries WHERE message_seq=?').get(first.seq).state,'waiting');
+  assert.equal((await startup(true)).code,2);
+  assert.equal((await r.read())[0].seq,first.seq);
+  // This engine exited before it could ACK. Only a new engine may re-arm the backlog.
+  await done(r.hook(false,'SessionEnd'));
+  await startup(false);
+  assert.equal((await startup(true)).code,2);
+  await r.ack(first.seq);
+  const next=r.hook(true,'SessionStart',r.session,{source:'resume'});
+  await until(async()=>(await r.events('wait.begin')).some(e=>e.pid===next.child.pid));
+  const another=await r.send();
+  assert.equal((await done(next)).code,2);
+  assert.deepEqual((await r.read()).map(m=>m.seq),[another.seq]);
+});
+
 test('concurrent Stop and SessionStart watchers produce one signal; unacknowledged rows remain readable',async t=>{
   const r=await setup(t);
   await r.bind();

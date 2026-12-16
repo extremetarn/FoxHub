@@ -10,13 +10,14 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
-import { SLOT, connection, credentialDir, hub } from '../lib/config.mjs';
+import { SLOT, connection, credentialDir, hub, loadToken } from '../lib/config.mjs';
 import { publishRouting, store } from '../lib/state.mjs';
 import { createClaudeHost } from './claude-host.mjs';
 import { digest, projectQueue } from './project-queue.mjs';
 
 const root = join(credentialDir(),'claude-code','project-host');
-const slot = join(root, digest(JSON.stringify([resolve(process.env.FOXHUB_STATE || join(homedir(),'.foxhub')),SLOT])) + '.json');
+const slotKey = digest(JSON.stringify([resolve(process.env.FOXHUB_STATE || join(homedir(),'.foxhub')),SLOT]));
+const slot = join(root,slotKey+'.json');
 const print = data => console.log(JSON.stringify(data));
 const problem = code => Object.assign(Error(code),{ reason:code });
 const write = (file,data) => {
@@ -55,13 +56,23 @@ function context(identity) {
   return { ...identity, dir, statusFile:join(dir,'status.json'), events:join(dir,'events.jsonl') };
 }
 
-async function identify(allowed) {
+async function identify({allowed,onVerified,expected,signal}={}) {
   const url = connection().url;
-  const {card,groups} = await hub('/v1/agent/me',{timeout:2000});
+  // A missing connection file at login is normal. Missing credentials for an
+  // identified service require the operator to provision the slot again.
+  try { loadToken(url); } catch { throw problem('credential_unavailable'); }
+  const me=await hub('/v1/agent/me',{timeout:2000,signal}).catch(error=>{
+    if (error.status===401 || error.status===403) throw problem('credential_rejected');
+    throw error;
+  });
+  const {card,groups}=me;
   if (!/^agent-[a-z0-9_-]{1,40}$/.test(card?.id) || !card.enabled || card.project_source!=='host')
     throw problem('project_host_not_enabled');
+  const key=digest(JSON.stringify([url,card.id]));
+  if (expected && key!==expected) throw problem('card_changed');
   if (allowed) publishRouting(card.id,allowed,groups||[]);
-  return {card:card.id,key:digest(JSON.stringify([url,card.id]))};
+  onVerified?.(me);
+  return {card:card.id,key};
 }
 
 function status(ctx) {
@@ -82,9 +93,13 @@ function status(ctx) {
   return state;
 }
 
+function currentContext() {
+  const saved=read(slot);
+  return saved && context(saved);
+}
+
 async function control(stop) {
-  const saved = read(slot);
-  const ctx = saved ? context(saved) : null;
+  const ctx=currentContext();
   let state = status(ctx);
   if (stop && state.state!=='stopped' && state.state!=='offline') {
     if (!/^[a-f0-9-]{36}$/.test(state.generation)) throw problem('invalid_state');
@@ -92,7 +107,8 @@ async function control(stop) {
     write(join(ctx.dir,state.generation+'.stop'),{stop:true});
     for (let i=0;i<70;i++) {
       await delay(100);
-      const next=status(ctx);
+      // The same manager may have switched from the slot to the verified card.
+      const next=status(currentContext());
       if (next.generation!==state.generation) throw problem('instance_changed');
       state=next;
       if (['offline','stopped'].includes(state.state)) break;
@@ -118,14 +134,16 @@ function record(ctx,state,update) {
     state:state.state,event,task,error:update.error})+'\n',{mode:0o600});
 }
 
-async function runQueue(ctx,allowed,signal,report,once=false) {
+async function runQueue(ctx,allowed,signal,report,once=false,desktopWake=false) {
   const guard=lock(ctx.dir,'worker');
   const active=new Set();
   let db;
   try {
     db=open(join(ctx.dir,'journal.sqlite'));
+    const desktop=desktopWake && await import('./desktop-wake.mjs');
+    const cli=createClaudeHost({timeoutMs:5000});
     const handle=projectQueue({
-      db,allowed,reader:createClaudeHost({timeoutMs:5000}),creator:createClaudeHost(),
+      db,allowed,reader:desktop ? desktop.desktopReader(cli,allowed) : cli,creator:createClaudeHost(),
       async groupNames() {
         const me=await hub('/v1/agent/me',{timeout:650});
         const names=new Map();
@@ -139,9 +157,10 @@ async function runQueue(ctx,allowed,signal,report,once=false) {
       },
       report:(event,task)=>report({event,task:digest(task.task_id).slice(0,12)}),
     });
-    const checkIdentity=async()=>{
-      if ((await identify(allowed)).key!==ctx.key) throw problem('card_changed');
-    };
+    // Desktop probing must never delay a list_projects request.
+    const poll=desktop && desktop.createDesktopWake({card:ctx.card,allowed,report});
+    const checkIdentity=()=>identify({allowed,expected:ctx.key,signal,
+      onVerified:me=>{if (poll) void poll(me,signal);}});
     await checkIdentity();
     let validated=Date.now();
     const publish=async task=>{
@@ -174,6 +193,7 @@ async function runQueue(ctx,allowed,signal,report,once=false) {
         report({state:'listening',last_poll:new Date().toISOString(),error:null});
       } catch (error) {
         if (signal.aborted) break;
+        if (error.status===401 || error.status===403) throw problem('credential_rejected');
         if (once || error.reason) throw error;
         report({state:'backoff',error:'poll_failed'});
         validated=0;
@@ -207,12 +227,16 @@ async function supervise(ctx,flags,signal,report) {
     const stop=()=>{if (child.connected) child.send('stop',()=>{});};
     signal.addEventListener('abort',stop,{once:true});
     report({worker:child.pid,state:'starting',restarts});
+    let terminal;
     child.on('message',data=>{
+      if (data.failed && ['credential_unavailable','credential_rejected','project_host_not_enabled',
+        'service_changed','card_changed'].includes(data.error)) terminal=data.error;
       if (!signal.aborted) report(data.failed ? {state:'backoff',error:data.error} : data);
     });
     await new Promise(done=>{ child.once('exit',done); child.once('error',done); });
     signal.removeEventListener('abort',stop);
     if (signal.aborted) break;
+    if (terminal) throw problem(terminal);
     if (Date.now()-started>30000) delayMs=500;
     report({state:'restarting',worker:null,restarts:++restarts,error:'worker_exited'});
     await delay(delayMs,undefined,{signal}).catch(()=>{});
@@ -220,8 +244,9 @@ async function supervise(ctx,flags,signal,report) {
   }
 }
 
-async function start(flags) {
-  const child=fork(import.meta.filename,['supervise',...flags],{...forkSettings,detached:true});
+async function start(flags,login) {
+  const child=fork(import.meta.filename,['supervise',...flags],{...forkSettings,detached:true,
+    env:{...process.env,FOXHUB_LOGIN:login?'1':'0'}});
   try {
     const reply=await new Promise((ok,fail)=>{
       const timer=setTimeout(()=>fail(problem('startup_unconfirmed')),8000);
@@ -254,50 +279,86 @@ async function main() {
   const shutdown=new AbortController();
   for (const sig of ['SIGTERM','SIGINT']) process.on(sig,()=>shutdown.abort());
   if (cmd==='status' || cmd==='stop') return control(cmd==='stop');
-  if (cmd==='start') return start(args);
+  if (cmd==='start' || cmd==='login') return start(args,cmd==='login');
+  const desktopWake=args.includes('--desktop-wake');
+  const dirs=flags=>projects(flags.filter(x=>x!=='--desktop-wake'));
   if (cmd==='worker') {
     if (!process.connected) throw problem('internal_only');
     const key=args.shift();
     process.on('message',m=>{if (m==='stop') shutdown.abort();});
     process.once('disconnect',()=>shutdown.abort());
-    const identity=await identify();
-    if (identity.key!==key) throw problem('card_changed');
-    return runQueue(context(identity),projects(args),shutdown.signal,x=>{if(process.connected)process.send(x,()=>{});});
+    const identity=await identify({expected:key,signal:shutdown.signal});
+    return runQueue(context(identity),dirs(args),shutdown.signal,x=>{if(process.connected)process.send(x,()=>{});},false,desktopWake);
   }
   if (!['run','--once','supervise'].includes(cmd)) throw problem('usage');
-  const allowed=projects([...args]);
-  const identity=await identify();
-  const ctx=context(identity);
-  mkdirSync(ctx.dir,{recursive:true,mode:0o700});
-  const guard=lock(ctx.dir,'manager');
-  const state={card:identity.card,generation:randomUUID(),pid:process.pid,worker:null,
-    managed:cmd==='supervise',restarts:0,projects:allowed.length,started:new Date().toISOString()};
+  const allowed=dirs(args);
+  if (desktopWake && (!allowed.length || process.platform!=='win32')) throw problem('desktop_requires_windows_project');
+  // The slot is known even before connection.json exists. Keep this lock
+  // through hand-over, then also lock by service + card across different slots.
+  const login=cmd==='supervise' && process.env.FOXHUB_LOGIN==='1';
+  const pending=context({key:slotKey});
+  mkdirSync(pending.dir,{recursive:true,mode:0o700});
+  const guard=lock(pending.dir,'manager');
+  let ctx=pending, manager;
+  const state={card:null,generation:randomUUID(),pid:process.pid,worker:null,
+    managed:cmd==='supervise',desktop_wake:desktopWake,restarts:0,projects:allowed.length,started:new Date().toISOString()};
   let announced=false;
   const report=update=>{
     if (shutdown.signal.aborted) return;
     record(ctx,state,update);
-    if (!announced && state.state==='listening') {
+    if (!announced && (state.state==='listening' || state.state==='waiting_for_hub')) {
       announced=true;
       if (process.connected) process.send(state,()=>{});
       else print(state);
     }
   };
-  const stopFile=join(ctx.dir,state.generation+'.stop');
-  const timer=setInterval(()=>{if (existsSync(stopFile)) shutdown.abort();},250);
+  const stopFiles=[join(pending.dir,state.generation+'.stop')];
+  const checkStop=()=>{if (stopFiles.some(path=>existsSync(path))) shutdown.abort();};
+  const timer=setInterval(checkStop,250);
   shutdown.signal.addEventListener('abort',()=>record(ctx,state,{state:'stopping'}),{once:true});
   try {
-    write(slot,identity);
+    // Leave a still-running manager started by an older installation reachable.
+    const prior=currentContext();
+    if (prior && prior.key!==slotKey && !['stopped','offline'].includes(status(prior).state))
+      throw problem('already_running');
     report({state:'starting'});
+    write(slot,{key:slotKey});
+    let identity;
+    while (!identity && !shutdown.signal.aborted) {
+      try { identity=await identify({signal:shutdown.signal}); }
+      catch (error) {
+        if (shutdown.signal.aborted) return;
+        if (!login || error.reason || (error.status && error.status<500)) throw error;
+        if (state.state!=='waiting_for_hub') report({state:'waiting_for_hub'});
+        await delay(5000,undefined,{signal:shutdown.signal}).catch(e=>{if (!shutdown.signal.aborted) throw e;});
+      }
+    }
+    checkStop();
+    if (shutdown.signal.aborted) return;
+    const verified=context(identity);
+    mkdirSync(verified.dir,{recursive:true,mode:0o700});
+    manager=lock(verified.dir,'manager');
+    ctx=verified;
+    stopFiles.push(join(ctx.dir,state.generation+'.stop'));
+    report({state:'starting',card:identity.card});
+    write(slot,identity);
     if (cmd==='supervise') await supervise(ctx,args,shutdown.signal,report);
     else {
       state.worker=process.pid;
-      await runQueue(ctx,allowed,shutdown.signal,report,cmd==='--once');
+      await runQueue(ctx,allowed,shutdown.signal,report,cmd==='--once',desktopWake);
     }
+  } catch (error) {
+    state.error=error.reason || 'project_host_failed';
+    throw error;
   } finally {
     clearInterval(timer);
-    if (existsSync(stopFile)) unlinkSync(stopFile);
-    record(ctx,state,{state:'stopped',worker:null});
-    guard.close();
+    try {
+      for (const path of stopFiles) if (existsSync(path)) unlinkSync(path);
+      record(ctx,state,{state:'stopped',worker:null});
+    } finally {
+      manager?.close();
+      guard.close();
+    }
   }
 }
 

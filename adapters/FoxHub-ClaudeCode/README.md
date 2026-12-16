@@ -6,7 +6,9 @@
 | --- | --- | --- |
 | 在面板选择项目和会话 | [独立项目宿主](host/README.md) | 刷新后能看到预期目录和会话 |
 | 指定哪个会话接收 | 面板项目绑定或普通群的 `bind` | 目标会话的 `hub_status` 仅列出它绑定的群 |
-| 活跃时提醒、空闲时请求唤醒 | [生命周期钩子](hooks/hooks.json) | 观察同一会话的监听、起轮、阅读与确认记录 |
+| 目标会话已在运行，活跃时提醒、空闲时请求唤醒 | [生命周期钩子](hooks/hooks.json) | 核对同一会话的监听、起轮、阅读与确认记录 |
+| Windows 上 Claude Desktop 已打开，目标会话尚未运行 | [可选的桌面唤醒](host/README.md#桌面唤醒) | 核对打开请求和原会话的实际回执 |
+| 登录 Windows 后恢复项目宿主 | [当前用户的启动快捷方式](host/README.md#登录时自动启动) | 分别检查快捷方式和宿主运行状态 |
 | 查收、确认、回复、认领同事名册 | [专用 stdio MCP](bin/mcp.mjs) | 对应的群和消息序号有真实回执 |
 
 ## 安装
@@ -27,7 +29,7 @@ node bin/foxhub-claude.mjs install --dir "D:/Work/Example"
 
 ### 选择接收会话
 
-**项目群**使用 Hub 返回的 `project.session_id`。若面板提示“项目宿主未响应”，先启动独立进程。新卡需要先将项目来源设为 `host`。只列出本人允许操作的绝对目录。
+**项目群**使用 Hub 返回的 `project.session_id`。在面板中选已有会话或新建会话。只绑定项目不会指定收件会话。若面板提示“项目宿主未响应”，请检查独立进程。以下示例使用宿主实时读取项目，只指定本人授权的目录。若身份卡已锁定自主管理，由群主在面板中设置项目来源和会话权限。
 
 ```powershell
 node bin/foxhub-claude.mjs tune --project-source host
@@ -35,7 +37,7 @@ node host/project-host.mjs start --project "D:/Work/Example"
 node host/project-host.mjs status
 ```
 
-等待 `listening` 后再从面板刷新。监管进程会重启意外退出的工作进程。监管进程退出或电脑重启后需重新执行 `start`。安装器不改系统启动项或工作区信任。目录授权、恢复与重复创建保护详见[项目宿主说明](host/README.md)。
+等待项目宿主状态变为 `listening` 后再从面板刷新。该状态只说明可以处理项目任务。监管进程会重启意外退出的工作进程。默认安装不登记登录启动项，也不改工作区信任设置。
 
 **普通群**需要操作者在 Claude 会话外明确选定一个本机接收会话。先用 `status` 确认群 ID。通过 Claude Code 的会话信息核实完整会话 ID，然后执行以下命令之一。
 
@@ -48,7 +50,22 @@ node bin/foxhub-claude.mjs unbind --group "<群ID>"
 
 项目模式下，已启动新版钩子的会话换出后静默待命，重新选中后自动恢复监听。对 `host` 卡，已授权目录下新打开的主会话也可在首次选中前待命。项目宿主约每两秒核对一次分配，只在本机共享工作区和目标会话的摘要。命中摘要后必须重新向 Hub 核实最新绑定。对 `published` 卡，曾经接收过分配的会话只检查成员关系。待命时不会读取该群收件箱。
 
-已经退出的旧钩子无法靠面板刷新启动。升级后请恢复原会话或在该窗口完成一轮正常对话，让 Claude Code 启动新版钩子。普通群只在本机登记目标且没有项目宿主时，新选中的会话也需要这一步。
+面板刷新不会重启已经退出的钩子。升级后请恢复原会话或在该窗口完成一轮正常对话，让 Claude Code 加载新版钩子。
+
+### Windows 桌面唤醒（可选）
+
+适合 Claude Desktop 已在运行、尚未进入原会话的情况。先按上文安装钩子和专用 MCP。身份卡选“监听接入”、长轮询、允许闲时唤醒，项目来源为 `host`。需要支持 `GET /v1/agent/signal` 的 Hub。不要为此卡开启自治插件的 `send` 能力。
+
+用下列命令**替代**普通 `start`。已有项目宿主时，先用 `node host/project-host.mjs stop` 停止旧实例。每个 `--project` 只授权一个现有目录，不含子目录。
+
+```powershell
+node host/project-host.mjs start --desktop-wake --project "D:/Work/Example"
+node host/project-host.mjs status
+```
+
+确认 `desktop_wake=true` 且 `state=listening`。出现定向未读后，项目宿主只在能唯一映射到已授权的原会话时请求 Desktop 打开它。若窗口被遮挡且引擎仍未启动，宿主可能将窗口切到前台，再核对绑定并至多补试一次。它不会主动启动已退出的 Desktop，不替助手读取或确认。普通群也要先完成本机 `bind`。
+
+本机测试使用 Windows 上的 Claude Desktop `19.28495.1.0` 和 Claude Code CLI `2.1.347`。本地会话记录和打开方式可能随版本变化。登录恢复、停用和排错见[项目宿主说明](host/README.md)。
 
 ## 如何查收
 
@@ -70,11 +87,11 @@ node bin/foxhub-claude.mjs send "已收到" --scope "<接收范围>" --key "<本
 
 ## 监听与诊断
 
-[Claude Code 钩子](https://code.claude.com/docs/en/hooks)在 `SessionStart`、`UserPromptSubmit`、`PostToolUse` 和 `Stop` 时检查定向未读。提示仅含接收范围与操作说明。`SessionEnd` 关闭会话登记。`SessionStart`、`Stop` 以及专用 MCP 的读、确认、发送工具完成后会尝试启动 `asyncRewake` 监听。使用 `signal=wait` 且开启 `wake` 的卡才会进入长轮询。
+[Claude Code 钩子](https://code.claude.com/docs/en/hooks)在用户提交提示、普通工具返回和会话停止时检查定向未读。提醒只含接收范围与操作说明。`SessionStart`、`Stop` 和专用 MCP 的读、确认、发送工具完成后会尝试启动 `asyncRewake` 监听。只有 `signal=wait` 且开启 `wake` 的卡才进入长轮询。`SessionEnd` 关闭会话登记。
 
-同一张卡的同一会话只有一个监听器，按群并行等待。每次长轮询约 20 秒，租约每 2 秒续期。收到信号后，监听器先记录序号再以退出码 2 请求宿主唤醒。新监听只等待后续序号，查收仍从所有未确认消息开始。未接手的序号保留在本机，避免因同一条消息无限唤醒。
+同一张卡的同一会话只有一个监听器，按群并行等待。每次长轮询约 20 秒，租约每 2 秒续期。启用监听后，主会话启动或恢复时由异步监听器检查积压消息。首次成功轮询从 `after=0` 开始，允许为上一进程尚未确认的消息再次发出提醒。后续监听沿用提醒游标，真正查收时仍从头读取未确认消息。
 
-**退出码 2 仅证明发出了请求。** 如果宿主未启动下一轮，已退出的钩子无法自行重挂。单次钩子最多约 24 小时，达到期限、父进程退出或钩子被终止后，需要新的生命周期事件。适配器不会另开 `-p --resume` 向活会话写入。暂不承诺 Desktop 窗口能在空闲时自动起轮。
+**退出码 2 仅证明钩子已请求唤醒。** 面板“已取走”只表示接收端取到了消息。即使 Desktop 显示了原会话，也要继续核对该会话是否发起新一轮、读完消息并逐条确认。若引擎仍在运行却没有起轮，项目宿主会跳过它。单次钩子最多运行约 24 小时，退出后要靠新的生命周期事件重新启动。适配器不会另开 `-p --resume` 向活会话写入。
 
 在 Claude 会话外运行 `node bin/foxhub-claude.mjs diagnostics`。诊断保留最近的进程、卡、会话、范围、序号与时间信息，避免记录正文和凭据。请勿公开本机诊断文件。
 
@@ -95,7 +112,7 @@ node bin/foxhub-claude.mjs send "已收到" --scope "<接收范围>" --key "<本
 | `FOXHUB_STATE` | `~/.foxhub`。读取其中 `connection.json` 的回环地址。单改 `FOXHUB_URL` 不会切换实例 |
 | `FOXHUB_CREDENTIAL_DIR` | `~/.foxhub-agents`。保管卡凭据及独立的本地状态 |
 | `FOXHUB_SLOT` | `claude-code`。MCP、钩子、项目宿主须使用相同实例与槽位 |
-| `FOXHUB_WATCH` | 设为 `off` 可停用空闲监听，保留活跃提醒 |
+| `FOXHUB_WATCH` | 设为 `off` 停用钩子的空闲监听，保留活跃提醒。桌面唤醒由项目宿主单独控制 |
 
 ## 隔离验收
 
@@ -105,6 +122,7 @@ node host/host-tests.mjs
 node contract/tests.mjs
 node test/idle-probe.mjs
 node test/cli-probe.mjs --run
+node test/cli-probe.mjs --run --backlog
 node test/cli-probe.mjs --run --hold-first --long
 node test/cli-probe.mjs --run --skip-first
 node test/cli-probe.mjs --run --rebind
@@ -112,6 +130,8 @@ node test/cli-probe.mjs --run --rebind
 
 前面三组分别检查适配器、替身 Claude 和参考模型。`idle-probe` 在独立 Hub 里检查 610 秒监听与测试客户端回执。`cli-probe` 使用临时卡和群、独立 Claude 配置、真实 CLI 进程和本机模拟模型服务。可加 `--executable "<绝对路径>"` 指定另一个 Claude 引擎。`--hold-first` 先读但不确认，`--skip-first` 让首轮完全不查收，`--long` 在第三条消息前空闲 610 秒。
 
+`--backlog` 在启动 CLI 前先向临时群投递一条消息，启动时只发送 SDK 初始化请求。检查 `backlog.outcome` 中的 `passed=true`、`userInputs=0`、`turns=1` 和 `signals=1`。同一目标必须取到积压消息、读正文、确认、回复并恢复监听才算通过。这个测试覆盖引擎启动后的处理，桌面打开请求另行验收。
+
 `--rebind` 在真实的临时 Hub 上将项目绑定切走再切回，在监听恢复前立即投递消息，要求同一监听器重新挂起并触发自动查收，全程不补发用户输入。`test/rebind.test.mjs` 另测独立项目宿主、首次选中、换绑及非目标隔离。
 
-验收 Desktop 界面时需另设隔离会话。记录每条消息的唯一标识、自动开始的轮次、正文、确认、群回复及下一次监听。手动输入后才处理的情况单独记录。即便使用了 Desktop 随附的引擎，命令行测试也仅覆盖该引擎的无界面运行方式。
+验收真实 Desktop 时请使用[独立测试群和目标会话](host/README.md#验收)。即便指定了 Desktop 随附的引擎，命令行测试也仅覆盖该引擎的无界面运行方式。
