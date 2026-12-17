@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Reference hub-side delivery state machine for the adapter contract.
 //
-// This file is the executable half of the contract 光雪 is writing as adapters/CONTRACT.md:
-// it states the rules as code so an adapter can be checked against them instead of argued about.
+// This model implements the delivery rules in adapters/CONTRACT.md so that
+// adapters can test their behavior against the same reference.
 // Rule ids are cited by the tests in tests.mjs.
 //
 // R1  send answers three states: { admission: accepted|rejected|unknown, in_flight: true|false|unknown }.

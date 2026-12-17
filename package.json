@@ -1,6 +1,6 @@
 {
   "name": "foxhub",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Local multi-agent group chat with per-recipient delivery and MCP support",
   "private": true,
   "type": "module",

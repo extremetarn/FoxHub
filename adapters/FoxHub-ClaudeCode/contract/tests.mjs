@@ -3,8 +3,8 @@
 //
 // Run: node adapters/FoxHub-ClaudeCode/contract/tests.mjs
 // Every case is host-agnostic: a real adapter plugs its own host object into createHub and runs
-// the same file. The fake hosts below double as fixtures for the cases 光雪 listed as missing
-// ("accepted without read_state", "target gone", "error wording must not decide the verdict").
+// the same file. The fake hosts cover acceptance without read_state, missing targets
+// and equivalent errors with different wording.
 import { createHub } from './model.mjs';
 
 let pass = 0;
@@ -73,7 +73,7 @@ await test('R3 unknown is not retried when the target reports ready again', asyn
   eq(host.calls.send.length, 1, 'no second hand-off');
 });
 
-// 白绥 #15: the same failure must not be re-classified because the wording changed.
+// Classify the same failure consistently when its wording changes.
 await test('R12 error wording cannot change the verdict', async () => {
   const results = [];
   for (const message of ['Codex transport closed', 'read ECONNRESET', 'socket hang up']) {
@@ -95,7 +95,7 @@ await test('R5 a vanished target fails without retry, whatever the wording', asy
   eq(hub.retry(seq), false);
 });
 
-// 光雪 #13: "accepted but the host has no read_state" is one of the two uncovered cases.
+// A host can accept a message even if it does not expose read_state.
 await test('R11 send without read_state skips the busy probe and trusts the tri-state answer', async () => {
   const host = fakeHost({
     capabilities: { send: { tri_state: true } },            // no read_state, no inspect_delivery

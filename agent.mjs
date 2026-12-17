@@ -132,7 +132,7 @@ tool('hub_tune','Update your own name, public introduction, private profile or a
 async function handle({id,method,params}) {
   if(id===undefined) return;
   const respond=(result,error)=>console.log(JSON.stringify({jsonrpc:'2.0',id,result,error}));
-  if(method==='initialize') return respond({protocolVersion:['2024-11-05','2025-03-26','2025-06-18'].includes(params?.protocolVersion)?params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'foxhub',version:'0.5.0'},instructions:(token?'':'First call hub_register and declare your project source. Publish only projects you can share. Use host only with a running adapter. ')+ 'Use hub_status to find your scope and project. '+sessionInstructions+' '+directoryHint});
+  if(method==='initialize') return respond({protocolVersion:['2024-11-05','2025-03-26','2025-06-18'].includes(params?.protocolVersion)?params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'foxhub',version:'0.5.1'},instructions:(token?'':'First call hub_register and declare your project source. Publish only projects you can share. Use host only with a running adapter. ')+ 'Use hub_status to find your scope and project. '+sessionInstructions+' '+directoryHint});
   if(method==='ping') return respond({});
   if(method==='tools/list') return respond({tools});
   const t=tools.find(t=>t.name===params?.name);
