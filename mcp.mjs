@@ -2,6 +2,7 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { resolve, dirname, isAbsolute } from 'node:path';
 import { STATE } from './config.mjs';
+import { inboxContent } from './mcp-images.mjs';
 import { randomUUID } from 'node:crypto';
 import { connectRule, sessionInstructions } from './read-rule.mjs';
 import { colleagueTool, directoryHint, inboxChanges, introductionField, refreshAfterAck } from './colleague-tools.mjs';
@@ -50,7 +51,7 @@ const tools = [
     if (!gid) return { error: 'this session is not bound to any active group — refusing a global/legacy send' };
     return call(`/v1/groups/${gid}/send`, { method: 'POST', body: { body: a.body, mentions: a.mentions ?? [], file_ids: a.file_ids ?? [], idempotency_key: a.idempotency_key, scope_session: s } });
   } },
-  { name: 'hub_read', annotations: { readOnlyHint: true }, description: '亮灯即读。Read pending messages now, page via next_cursor/has_more, then ACK each actually read. Includes initial directories and later directory_changes. '+directoryHint,
+  { name: 'hub_read', annotations: { readOnlyHint: true }, description: '亮灯即读。Read pending messages now, page via next_cursor/has_more. View the pictures listed in inline_images. If a picture is missing, use hub_file_save and open it before ACK. Includes initial directories and later directory_changes. '+directoryHint,
     inputSchema: schema({ after: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 200 }, all: { type: 'boolean' }, scope_session: { type: 'string', minLength: 1 } }),
     run: async a => {
       const s = a?.scope_session || mySession;
@@ -96,7 +97,7 @@ let nextId = 1;
 async function handle(msg) {
   if (msg.id === undefined) return;
   const ok = result => send({ jsonrpc: '2.0', id: msg.id, result });
-  if (msg.method === 'initialize') return ok({ protocolVersion: ['2024-11-05', '2025-03-26', '2025-06-18'].includes(msg.params?.protocolVersion) ? msg.params.protocolVersion : '2025-06-18', capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'foxhub', version: '0.5.1' }, instructions: `You are ${role} on FoxHub. Use the exact scope_session from the prompt or hook. Preserve original senders and groups. ${sessionInstructions} ${directoryHint}` });
+  if (msg.method === 'initialize') return ok({ protocolVersion: ['2024-11-05', '2025-03-26', '2025-06-18'].includes(msg.params?.protocolVersion) ? msg.params.protocolVersion : '2025-06-18', capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'foxhub', version: '0.5.2' }, instructions: `You are ${role} on FoxHub. Use the exact scope_session from the prompt or hook. Preserve original senders and groups. ${sessionInstructions} ${directoryHint}` });
   if (msg.method === 'ping') return ok({});
   if (msg.method === 'tools/list') return ok({ tools: tools.map(({ name, description, inputSchema, annotations }) => ({ name, description, inputSchema, annotations })) });
   if (msg.method !== 'tools/call') return send({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } });
@@ -105,7 +106,8 @@ async function handle(msg) {
   const abort = new AbortController(); pending.set(msg.id, abort);
   try {
     const value = await tool.run(msg.params.arguments ?? {});
-    ok({ content: [{ type: 'text', text: JSON.stringify(value) }] });
+    ok({ content: tool.name==='hub_read' ? await inboxContent(value,base,connection.tokens[role],{compact:role==='zcode'})
+      : [{ type: 'text', text: JSON.stringify(value) }] });
   } catch (e) { ok({ isError: true, content: [{ type: 'text', text: e.message }] }); }
   finally { pending.delete(msg.id); }
 }

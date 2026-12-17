@@ -49,6 +49,15 @@ await check('only precise unacknowledged recipient enters batch; zero mention ex
  const f=fixture();try{f.add(1);f.add(2,{role:null});f.add(3,{role:'zcode'});f.add(4,{target:'other'});f.add(5,{ack:'codex'});f.add(6,{sender:'codex'});
  assert.equal(f.d.pendingCount(thread),1);await f.d.run(thread);assert.deepEqual(f.calls[0].messages.map(m=>m.seq),[1]);}finally{f.close()}
 });
+await check('reconstructing a missing frozen payload preserves the original attachment IDs',async()=>{
+ const f=fixture();try{
+  f.add(1,{files:['photo','notes']});
+  const batch=f.d.freeze(thread);
+  const expected=f.d.messages(batch);
+  f.db.prepare('DELETE FROM codex_batch_payloads WHERE batch_id=?').run(batch.batch_id);
+  assert.deepEqual(f.d.messages(batch),expected);
+ }finally{f.close()}
+});
 await check('deferred batch keeps immutable content and key while new messages wait',async()=>{
  const f=fixture();try{f.add(1,{sender:'zcode',files:['attachment']});await f.d.run(thread);f.add(2);f.db.prepare("UPDATE messages SET body='edited' WHERE seq=1").run();await f.d.run(thread);
  assert.deepEqual(f.calls[0],f.calls[1]);assert.equal(f.calls[0].messages[0].sender,'zcode');assert.deepEqual(f.calls[0].messages[0].file_ids,['attachment']);

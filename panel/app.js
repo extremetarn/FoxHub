@@ -24,6 +24,7 @@ async function api(path,data) {
 }
 let cards=[],groups=[],selectedGroupId,appearance,connector,extension,view,wizardMode,rebindSide;
 let nodeExecutable = 'node';
+let imagePreviewLimit=0;
 const drafts=new Map(),current=()=>groups.find(g=>g.group_id===selectedGroupId);
 const card=id=>cards.find(c=>c.id===id)||{id,name:id||'访客'};
 const nameOf=id=>esc(card(id).name);
@@ -199,7 +200,7 @@ function renderHead(){
  $('gbName').textContent=g?.name??'群聊';
  $('gbInfo').textContent=g?`${g.members.length+1} 位成员${g.zcode_binding==='creating'||g.codex_binding==='creating'?' · 有会话等待绑定':''}${Object.values(g.agent_bindings||{}).some(p=>p.error)?' · 项目绑定失败':Object.values(g.agent_bindings||{}).some(p=>p.state==='creating')?' · 等待项目会话':''}`:'FoxHub';
  $('faces').innerHTML=g?g.members.slice(0,5).map(statusAvatar).join(''):'';
- if(g)renderComposer();
+ if(g)renderComposer();else renderUploads([]);
 }
 function typedNames(text,g){
  const names=new Map();
@@ -222,8 +223,7 @@ function renderComposer(){
  $('mentions').innerHTML=available.map(id=>`<button class="mchip ${selected.has(id)?'on':''}" data-id="${esc(id)}" aria-pressed="${selected.has(id)}" title="${esc(id)}">${statusAvatar(id)} @${nameOf(id)}</button>`).join('')+
  (available.length>1?`<button class="mchip all" data-all="1">${available.every(id=>d.to.has(id))?'取消全选':'@ 全部'}</button>`:available.length?'':'<button class="soft" data-add="1">＋ 添加成员</button>');
  $('mentions').scrollTop=lastPos;
- $('uploads').hidden=!d.files.length;
- $('uploads').innerHTML=d.files.map((item,i)=>`<button data-i="${i}">${esc(item.file.name)} ×</button>`).join('');
+ renderUploads(d.files);
  $('send').disabled=!!d.sending;
  if(d.changed){
    hint('成员已变更，请确认收件人');
@@ -291,14 +291,16 @@ $('messages').addEventListener('error',e=>{
 },true);
 $('messages').addEventListener('click',e=>{
  const btn=e.target.closest('[data-preview]');
- if(!btn)return;
- const img=btn.querySelector('img');
+ if(btn)showPhoto(btn.querySelector('img'),btn.nextElementSibling.href);
+});
+function showPhoto(img,download){
  $('largePhoto').alt=$('photoName').textContent=img.alt;
  $('largePhoto').src=img.src;
- $('photoDownload').href=btn.nextElementSibling.href;
+ $('photoDownload').hidden=!download;
+ if(download)$('photoDownload').href=download;
  $('previewError').hidden=true;
  lightbox.showModal();
-});
+}
 $('largePhoto').onerror=()=>{$('previewError').hidden=false;};
 $('closePhoto').onclick=()=>lightbox.close();
 lightbox.onclick=e=>{if(e.target===lightbox)lightbox.close();};
@@ -416,6 +418,7 @@ async function refreshGroups(prefer){
    // state of a card that is about to be authorized.
    if($('sheet').open)refreshCardDetails();
    nodeExecutable = data.node_executable || 'node';
+   imagePreviewLimit=data.image_preview_limit||0;
    document.documentElement.classList.toggle('still',!appearance.motion);
    $('scene').style.backgroundImage=`url("${imageURL(appearance.wallpaper)}")`;
    $('scene').style.setProperty('--dim',appearance.dim/100);
@@ -438,29 +441,99 @@ $('input').oninput=()=>{
  resize();
 };
 $('input').onkeydown=e=>{if(!e.isComposing&&e.key==='Enter'&&!e.shiftKey){e.preventDefault();if(!e.repeat)void send();}};
+const isImage=file=>/^image\//i.test(file.type)||(!file.type&&/\.(png|jpe?g|gif|webp)$/i.test(file.name));
+function renderUploads(files){
+ const box=$('uploads'),keys=files.map(f=>f.key).join(' ');
+ // Object URLs belong to the visible tray. Keep only Files in each group's draft.
+ if(box.dataset.keys===keys)return;
+ if(lightbox.open&&$('photoDownload').hidden)lightbox.close();
+ for(const img of box.querySelectorAll('img'))URL.revokeObjectURL(img.src);
+ box.dataset.keys=keys;
+ box.hidden=!files.length;
+ box.innerHTML=files.map(({file},i)=>{
+   const name=esc(file.name);
+   const thumb=/^image\/(png|jpeg|gif|webp)$/i.test(file.type)
+     ?`<button type="button" class="draftPhoto" aria-label="预览 · ${name}"><img src="${URL.createObjectURL(file)}" alt="${name}"></button>`:'';
+   return `<span class="upload">${thumb}<span title="${name}">${name}</span><button type="button" data-i="${i}" aria-label="移除 · ${name}" title="移除附件">${icon('x')}</button></span>`;
+ }).join('');
+}
+function addFiles(files,pasted=false){
+ const d=draft();
+ if(!d||archiving.has(selectedGroupId))return;
+ for(let file of files){
+   const key=crypto.randomUUID();
+   if(pasted&&(!file.name||/^image\.(png|jpe?g|gif|webp)$/i.test(file.name))){
+     const ext=/^image\/(png|jpe?g|gif|webp)$/i.exec(file.type)?.[1]||'bin';
+     file=new File([file],`粘贴图片-${key.slice(0,8)}.${ext}`,{type:file.type});
+   }
+   d.files.push({file,key});
+ }
+ renderComposer();
+ $('uploads').scrollTop=$('uploads').scrollHeight;
+}
+$('input').onpaste=e=>{
+ const data=e.clipboardData;
+ if(!data||e.defaultPrevented)return;
+ // Browsers often expose the same image as both a File and an item, plus HTML or a URL.
+ let images=Array.from(data.files||[]).filter(isImage);
+ if(!images.length)images=Array.from(data.items||[]).filter(i=>i.kind==='file').map(i=>i.getAsFile()).filter(f=>f&&isImage(f));
+ if(!images.length)return;
+ e.preventDefault();
+ if(images.some(f=>!f.size||f.size>200*1024*1024))return hint('未添加图片，请检查图片是否为空或超过 200 MB');
+ addFiles(images,true);
+};
 $('attach').onclick=()=>$('fileInput').click();
-$('fileInput').onchange=e=>{draft().files.push(...Array.from(e.target.files,file=>({file,key:crypto.randomUUID()})));e.target.value='';renderComposer();};
-$('uploads').onclick=e=>{const b=e.target.closest('button');if(b){draft().files.splice(+b.dataset.i,1);renderComposer();}};
+$('fileInput').onchange=e=>{addFiles(e.target.files);e.target.value='';};
+$('uploads').addEventListener('error',e=>{const b=e.target.closest('.draftPhoto');if(b)b.hidden=true;},true);
+$('uploads').onclick=e=>{
+ const b=e.target.closest('button');if(!b)return;
+ if(b.classList.contains('draftPhoto'))return showPhoto(b.querySelector('img'));
+ draft().files.splice(+b.dataset.i,1);renderComposer();$('input').focus();
+};
 $('send').onclick=send;
+// A compact view lets hosts with small inline image limits see screenshots.
+// Generate it only on send and always keep the original download untouched.
+async function compactPhoto(file){
+ if(!imagePreviewLimit||file.size<=imagePreviewLimit||!/^image\/(png|jpeg|webp|gif)$/i.test(file.type))return;
+ let img;
+ try{
+   img=await createImageBitmap(file);
+   const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
+   const longest=Math.max(img.width,img.height);
+   for(let edge=Math.min(2000,longest);edge>=128;edge=Math.floor(edge*.73)){
+     canvas.width=Math.max(1,Math.round(img.width*edge/longest));
+     canvas.height=Math.max(1,Math.round(img.height*edge/longest));
+     ctx.fillStyle='white';ctx.fillRect(0,0,canvas.width,canvas.height);
+     ctx.drawImage(img,0,0,canvas.width,canvas.height);
+     const photo=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.82));
+     if(photo?.type==='image/jpeg'&&photo.size<=imagePreviewLimit)return photo;
+   }
+ }catch{ /* An unsupported local decoder must not prevent the original upload. */ }
+ finally{img?.close();}
+}
 async function send(){
  const d=draft(),g=current();
  if(!g||d.sending||archiving.has(g.group_id))return;
  const text=d.text.trim(),files=d.files.slice(),to=new Set(d.to);
  if(d.changed)return renderComposer();
  for(const id of typedNames(text,g))to.add(id);
- if(!text)return hint('请填写消息');
+ if(!text&&!files.length)return hint('请填写消息或添加附件');
  if(!to.size)return hint('请点选至少一位收件人');
+ // The hub and wake adapters require non-empty text even for an image-only message.
+ const body=text||(files.every(f=>isImage(f.file))?'[图片]':'[附件]');
  const mentions=[...to].sort();
  const fingerprint=JSON.stringify([text,mentions,files.map(f=>f.key)]);
  if(fingerprint!==d.fingerprint){d.fingerprint=fingerprint;d.key=crypto.randomUUID();d.revision=g.revision;}
  d.sending=true;renderComposer();hint('');
  try{
    for(const entry of files)if(!entry.id){
-     const r=await fetch('/panel-upload?name='+encodeURIComponent(entry.file.name),{method:'POST',body:entry.file});
+     const preview=await compactPhoto(entry.file);
+     const url=(preview?'/panel-upload-image?preview_size='+preview.size+'&':'/panel-upload?')+'name='+encodeURIComponent(entry.file.name);
+     const r=await fetch(url,{method:'POST',body:preview?new Blob([entry.file,preview]):entry.file});
      const file=await r.json();if(!r.ok)throw Error(file.error);
      entry.id=file.file.id;
    }
-   await api('/v1/groups/'+g.group_id+'/send',{body:text,mentions,revision:d.revision,file_ids:files.map(f=>f.id),idempotency_key:d.key});
+   await api('/v1/groups/'+g.group_id+'/send',{body,mentions,revision:d.revision,file_ids:files.map(f=>f.id),idempotency_key:d.key});
    d.fingerprint=null;
    if(d.text.trim()===text)d.text='';
    d.files=d.files.filter(f=>!files.includes(f));

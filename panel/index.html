@@ -44,9 +44,9 @@
   <button id="jump" hidden>↓ 回到最新</button>
   <div id="composer">
    <div id="mentions"></div>
-   <div id="uploads" hidden></div>
-   <textarea id="input" rows="2" aria-label="消息" placeholder="写点什么…"></textarea>
-   <div class="line"><button id="attach" class="icon" data-icon="clip" title="添加附件"></button><input id="fileInput" type="file" hidden multiple>
+   <div id="uploads" role="group" aria-label="待发送附件" hidden></div>
+   <textarea id="input" rows="2" aria-label="消息" placeholder="写点什么，或粘贴图片…"></textarea>
+   <div class="line"><button id="attach" class="icon" data-icon="clip" title="添加附件，也可在输入框按 Ctrl+V 粘贴图片"></button><input id="fileInput" type="file" hidden multiple>
     <span id="hint" class="grow" role="status"></span><small class="shortcut">Shift + Enter 换行</small><button id="send" class="primary">发送 <i data-icon="send"></i></button></div>
   </div>
  </div>

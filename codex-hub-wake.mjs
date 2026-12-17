@@ -279,7 +279,9 @@ export class CodexHubWake {
       const note = batch.messages.map(message => JSON.stringify({ ...message, body: message.body.slice(0, 800) })).join('\n');
       const profile = input.profile || '';
       const instructions = profile.includes(collaborationRule) ? profile : [collaborationRule,profile].filter(Boolean).join('\n');
-      const text = `[FoxHub batch ${batch.batchId}; delivery_id=${row.id}]\n当前接收会话的 scope_session=${batch.threadId}。调用 hub_status、hub_read、hub_ack、hub_send 时使用此接收会话身份，读取每条消息原始 group_id 的上下文。\n通过 FoxHub 读取原群 group_id 和 seq 对应的正文及附件，读完后逐条明确 ACK。\n${instructions}\n${note}`;
+      const images = batch.messages.some(m=>m.file_ids.length)
+        ? '图片随 hub_read 返回，按 inline_images 的 seq 与 content_index 对照查看。未显示时用 hub_file_save 保存后打开，实际看过再 hub_ack。读取失败保留未读并报告。\n' : '';
+      const text = `[FoxHub batch ${batch.batchId}; delivery_id=${row.id}]\n当前接收会话的 scope_session=${batch.threadId}。调用 hub_status、hub_read、hub_ack、hub_send 时使用此接收会话身份，读取每条消息原始 group_id 的上下文。\n通过 FoxHub 读取原群 group_id 和 seq 对应的正文及附件，读完后逐条明确 ACK。\n${images}${instructions}\n${note}`;
       this.update(row.id, 'sending');
       startingTurn = true;
       if (useDesktop) {

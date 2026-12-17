@@ -60,6 +60,15 @@ async function check(name, fn) {
   finally { wake.close(); rmSync(state,{recursive:true,force:true,maxRetries:3}); }
 }
 
+await check('attachment batches point to the inline image and original file fallback',async ({rpc,wake})=>{
+  const batch=payload('attached');
+  const file=crypto.randomUUID();
+  batch.messages[0].file_ids=[file];
+  await wake.start(batch);
+  const text=rpc.calls.find(c=>c.method==='turn/start').params.input[0].text;
+  assert.ok(text.includes(file));
+  assert.match(text,/hub_read.*inline_images.*hub_file_save.*hub_ack/);
+});
 await check('active and unknown threads never start a turn', async ({ rpc, wake }) => {
   for (const state of ['active', 'unknown']) {
     wake.lifecycle = async () => ({ state });

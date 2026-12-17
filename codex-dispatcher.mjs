@@ -130,7 +130,7 @@ export class CodexDispatcher {
     if (!stored) {
       const rows = this.db.prepare(`SELECT m.* FROM batch_items bi JOIN messages m ON m.seq=bi.message_seq
         WHERE bi.batch_id=? ORDER BY m.seq`).all(batch.batch_id);
-      const payload = rows.map(row => ({ seq: row.seq, sender: row.sender, body: row.body, group_id: row.group_id }));
+      const payload = rows.map(row => ({ seq: row.seq, sender: row.sender, body: row.body, group_id: row.group_id, file_ids: JSON.parse(row.file_ids || '[]') }));
       this.db.prepare('INSERT OR IGNORE INTO codex_batch_payloads(batch_id,payload) VALUES(?,?)').run(batch.batch_id, JSON.stringify(payload));
       stored = this.db.prepare('SELECT payload FROM codex_batch_payloads WHERE batch_id=?').get(batch.batch_id);
     }

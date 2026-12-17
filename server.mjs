@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { createAttachments } from './attachments.mjs';
+import { createAttachments, imageType, previewLimit } from './attachments.mjs';
 import { createCards } from './cards.mjs';
 import { provisionRule, readRule, sessionInstructions } from './read-rule.mjs';
 import { manageDirectory } from './colleague-tools.mjs';
@@ -203,6 +203,7 @@ const summary = db.prepare(`SELECT g.*, m.seq AS latest, m.created_at AS last_ti
   LEFT JOIN messages m ON m.seq=(SELECT max(seq) FROM messages WHERE group_id=g.group_id)
   WHERE g.archived=0 ORDER BY coalesce(m.created_at,g.created_at) DESC`);
 route('GET', /^\/panel-home$/,()=>({
+  image_preview_limit:previewLimit,
   ...cards.overview(), extension:extensionOnline(),
   node_executable:process.execPath,
   source_url:process.env.FOXHUB_SOURCE_URL || null,
@@ -240,13 +241,26 @@ route('GET', /^\/panel-messages$/, (role, m, q) => {
   const rows = db.prepare('SELECT * FROM messages WHERE seq>? ORDER BY seq LIMIT 100').all(after);
   return { messages: rows.map(messageView) };
 });
-route('POST', /^\/panel-upload$/, async (role, m, q, body, raw) => {
+route('POST', /^\/panel-upload(-image)?$/, async (role, m, q, body, raw) => {
+  // An optional JPEG follows the original bytes in the same owner upload.
+  // Keep one attachment ID. Its name, digest and normal download always refer to the original.
+  let preview;
+  if(m[1]){
+    const size=Number(q.get('preview_size'));
+    if(!Number.isSafeInteger(size)||size<16||size>previewLimit||raw.length-size<=previewLimit)
+      fail(400,'Invalid preview size');
+    preview=raw.subarray(-size);
+    raw=raw.subarray(0,-size);
+    if(!imageType(raw)||imageType(preview)!=='image/jpeg'||preview.readUInt16BE(size-2)!==0xffd9)
+      fail(415,'Invalid image preview');
+  }
   const name = String(q.get('name') || 'unnamed').slice(0, 200).replace(/[\\/:*?"<>|]/g, '_');
   if (!raw || !raw.length || raw.length > 200 * 1024 * 1024) fail(400, 'Invalid file size');
   const id = randomUUID();
   const sha256 = createHash('sha256').update(raw).digest('hex');
   const stored = resolve(STATE, 'files', id);
   writeFileSync(stored + '.tmp', raw); renameSync(stored + '.tmp', stored);
+  if(preview)writeFileSync(stored+'.preview',preview,{flag:'wx'});
   db.prepare('INSERT INTO files(id,name,size,sha256,uploaded_by,created_at) VALUES(?,?,?,?,?,?)').run(id, name, raw.length, sha256, 'owner', now());
   return { file: { id, name, size: raw.length, sha256 } };
 });
@@ -917,12 +931,13 @@ function nextExtensionTask() {
     let fileMeta = [];
     try {
       for (const fid of JSON.parse(row.file_ids || '[]')) {
-        const f = db.prepare('SELECT id, name, size FROM files WHERE id=?').get(fid);
-        fileMeta.push(f ?? { id: fid, name: 'unknown', size: 0 });
+        const f = attachments.metadata(fid);
+        fileMeta.push(f ?? { id: fid, name: 'unknown', size: 0, is_image: false });
       }
     } catch { /* none */ }
+    // This text is all the session sees of an attachment: mark pictures, and say a picture is read by opening it.
     const filesNote = fileMeta.length
-      ? `\n附件（${fileMeta.length} 个，经 hub files API GET /v1/files/<id>/download 用自身角色token获取）：\n${fileMeta.map(f => `- ${f.id} ${f.name} (${f.size}B)`).join('\n')}`
+      ? `\n附件（${fileMeta.length} 个。标 [图片] 的是图片：先用 hub_read 直接查看画面，hub_read 没带回画面再用 hub_file_save 保存后打开；看过画面内容才算读完，之后才 hub_ack。其余附件经 hub files API GET /v1/files/<id>/download 用自身角色token获取）：\n${fileMeta.map(f => `- ${f.id} ${f.name} (${f.size}B)${f.is_image ? ' [图片]' : ''}`).join('\n')}`
       : '';
     parts.push(`── [FoxHub·群「${row.group_name ?? row.group_id}」(group_id=${row.group_id})·${row.sender}] seq=${row.seq}：${row.body}${filesNote}`);
   }
@@ -1173,7 +1188,7 @@ const server = http.createServer(async (req, res) => {
   try {
     if(req.headers['sec-fetch-site']==='cross-site') fail(403,'Cross-site requests are not supported');
     res.setHeader('x-frame-options','DENY');
-    res.setHeader('content-security-policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+    res.setHeader('content-security-policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
     res.setHeader('x-content-type-options','nosniff');
     res.setHeader('referrer-policy','no-referrer');
     const sameOrigin = req.headers.origin === `http://127.0.0.1:${server.address()?.port}` || req.headers.origin === `http://localhost:${server.address()?.port}`;
@@ -1232,11 +1247,12 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200,{'content-type':{'app.js':'text/javascript; charset=utf-8','style.css':'text/css','mark.png':'image/png','valley.svg':'image/svg+xml'}[name],'cache-control':'no-cache'});
       return createReadStream(resolve(ROOT,'panel',name)).pipe(res);
     }
-    const rawRoutes = req.method === 'POST' && (url.pathname === '/v1/files' || url.pathname === '/panel-upload');
+    const rawRoutes = req.method === 'POST' && (url.pathname === '/v1/files' || url.pathname === '/panel-upload' || url.pathname === '/panel-upload-image');
     let raw = null;
     if (rawRoutes) {
       const chunks = []; let size = 0;
-      for await (const chunk of req) { size += chunk.length; if (size > 200 * 1024 * 1024) fail(413, 'File too large'); chunks.push(chunk); }
+      const limit=200*1024*1024+(path==='/panel-upload-image'?previewLimit:0);
+      for await (const chunk of req) { size += chunk.length; if (size > limit) fail(413, 'File too large'); chunks.push(chunk); }
       raw = Buffer.concat(chunks);
     }
     const body = req.method === 'POST' && !rawRoutes ? await readJson(req, ['/panel-appearance','/panel-card','/v1/agent/me','/v1/agent/register'].includes(path) ? 8<<20 : 1<<20) : {};
@@ -1252,6 +1268,12 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && dl) {
       const meta = db.prepare('SELECT * FROM files WHERE id=?').get(dl[1]);
       if (!meta) fail(404, 'File not found');
+      if(url.searchParams.get('preview')==='1'){
+        const photo=await attachments.compact(meta.id);
+        res.writeHead(200,{'content-type':'application/octet-stream','content-disposition':'attachment',
+          'cache-control':'private, no-store','x-content-type-options':'nosniff','content-length':photo.length});
+        return res.end(photo);
+      }
       res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename="${encodeURIComponent(meta.name)}"` });
       return createReadStream(resolve(STATE, 'files', meta.id)).pipe(res);
     }

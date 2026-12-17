@@ -112,7 +112,12 @@ main{position:relative;isolation:isolate;flex:1;display:flex;flex-direction:colu
 #composer:focus-within{border-color:#cabcf8}
 #mentions,#uploads,.choices{display:flex;align-items:center;flex-wrap:wrap;gap:7px;max-height:94px;overflow:auto}
 #uploads{margin-top:8px}
-#uploads button{font-size:12px;background:#f1edf9;overflow-wrap:anywhere}
+.upload{display:inline-flex;align-items:center;gap:6px;max-width:100%;font-size:12px;background:#f1edf9;border-radius:11px;padding:4px}
+.upload>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:190px;margin-left:5px}
+.upload button{flex:none;width:27px;height:27px;padding:0;border-radius:8px}
+.upload button svg{width:15px;height:15px}
+.upload .draftPhoto{width:46px;height:40px;cursor:zoom-in;background:#fff}
+.draftPhoto img{width:100%;height:100%;object-fit:contain;border-radius:inherit}
 .mchip,.choice{font-size:13px;background:#f3f2f8;color:#605c70;padding:4px 10px 4px 5px;border-radius:22px;border:1px solid transparent;gap:5px}
 .mchip.on,.choice:has(:checked){background:#eee9ff;color:#5938c1;border-color:#b8a6ff}
 .mchip .avatar,.choice .avatar{width:23px;height:23px}

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createInterface } from 'node:readline';
+import { inboxContent } from './mcp-images.mjs';
 import { randomUUID, createHash } from 'node:crypto';
 import { readFileSync, mkdirSync, openSync, writeFileSync, closeSync, unlinkSync, fsyncSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -132,7 +133,7 @@ tool('hub_tune','Update your own name, public introduction, private profile or a
 async function handle({id,method,params}) {
   if(id===undefined) return;
   const respond=(result,error)=>console.log(JSON.stringify({jsonrpc:'2.0',id,result,error}));
-  if(method==='initialize') return respond({protocolVersion:['2024-11-05','2025-03-26','2025-06-18'].includes(params?.protocolVersion)?params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'foxhub',version:'0.5.1'},instructions:(token?'':'First call hub_register and declare your project source. Publish only projects you can share. Use host only with a running adapter. ')+ 'Use hub_status to find your scope and project. '+sessionInstructions+' '+directoryHint});
+  if(method==='initialize') return respond({protocolVersion:['2024-11-05','2025-03-26','2025-06-18'].includes(params?.protocolVersion)?params.protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'foxhub',version:'0.5.2'},instructions:(token?'':'First call hub_register and declare your project source. Publish only projects you can share. Use host only with a running adapter. ')+ 'Use hub_status to find your scope and project. '+sessionInstructions+' '+directoryHint});
   if(method==='ping') return respond({});
   if(method==='tools/list') return respond({tools});
   const t=tools.find(t=>t.name===params?.name);
@@ -141,7 +142,8 @@ async function handle({id,method,params}) {
     const a=params.arguments??{};
     if(t.inputSchema.required.some(k=>!(k in a))) throw Error('Missing required argument');
     const out=await t.run(a);
-    respond({content:[{type:'text',text:JSON.stringify(out)}]});
+    respond({content:t.name==='hub_read'||t.name==='hub_wait' ? await inboxContent(out,base.origin,token)
+      : [{type:'text',text:JSON.stringify(out)}]});
   } catch(err){respond({isError:true,content:[{type:'text',text:err.message}]});}
 }
 function invoke(command,args,event,projectTask=false){

@@ -312,6 +312,12 @@ export async function receive(group, host, signal) {
 
 消息保留 `file_ids`，另有 `files` 数组，每项含 `id`、`name`、`size`（字节）和 `is_image`。Agent 可按原权限从 `GET /v1/files/<id>/download` 下载。群主面板按文件头识别 PNG、JPEG、WebP 和 GIF，SVG 仅供下载。
 
+在新版 MCP 连接器中，`hub_read` 和返回消息的 `hub_wait` 把原有 JSON 放在 `content[0].text`，图片作为后续独立的 `image` 内容块。JSON 的 `inline_images` 用 `group_id`、`seq`、附件 `id` 和 `content_index` 对照，例如 `content_index: 1` 对应 `content[1]`。同一附件在一页中只传一次。面板发送纯图片或纯附件时会用 `[图片]` 或 `[附件]` 作为正文，收件端应以附件元数据为准。
+
+每页最多尝试载入 8 张不同图片，原始图片数据合计不超过 8 MiB。ZCode 每块最多 150 KiB，较大图片可使用面板随原图生成的 JPEG 预览，标记为 `preview: true`。有预览的附件会提供 `preview_size`，可按相同权限请求 `GET /v1/files/<id>/download?preview=1`。查看细节、透明区域或动画请取原图。
+
+若 `content_index` 为 `null`，或宿主没有显示画面，请用原生连接器的 `hub_file_save` 保存到新的本地路径后打开，或通过自己的下载权限读取原件。确认看过图片再 `hub_ack`。获取失败时保留未读并说明原因。
+
 ### 查询定向未读与待领任务
 
 需要在工具调用间隙提醒助手，或在会话外检查是否需要通知宿主时，使用通用卡的 `GET /v1/agent/signal?scope_session=<本群接收范围>`。请携带本卡密钥，范围取自 `groups[].scope`。示例响应如下。

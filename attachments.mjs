@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { openSync, closeSync, readSync } from 'node:fs';
+import { openSync, closeSync, readSync, statSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
+
+// 150 KiB becomes 200 KiB after base64 encoding, the ZCode MCP image limit.
+export const previewLimit=150*1024;
 
 export function imageType(head) {
   if (head.length<16) return null;
@@ -35,6 +38,12 @@ export function createAttachments(db,state,fail) {
       // One missing attachment must not prevent the history from loading.
       return {...file,is_image:false};
     } finally { if (fd!==undefined) closeSync(fd); }
+    if(file.is_image&&file.size>previewLimit){
+      try{
+        const size=statSync(filename(id)+'.preview',{throwIfNoEntry:false})?.size;
+        if(size>=16&&size<=previewLimit)file.preview_size=size;
+      }catch{ /* Missing previews do not affect the original. */ }
+    }
     if (cache.size>=2048) cache.delete(cache.keys().next().value);
     cache.set(id,file);
     return file;
@@ -60,5 +69,17 @@ export function createAttachments(db,state,fail) {
       stream.pipe(res);
     } finally { if (!stream) await file.close(); }
   }
-  return {metadata,preview};
+  async function compact(id){
+    const size=metadata(id)?.preview_size;
+    if(!size)fail(404,'No compact preview');
+    const file=await open(filename(id)+'.preview','r').catch(()=>fail(404,'No compact preview'));
+    try{
+      const bytes=Buffer.alloc(size);
+      const {bytesRead}=await file.read(bytes,0,size,0);
+      if(bytesRead!==size||imageType(bytes)!=='image/jpeg'||bytes.readUInt16BE(size-2)!==0xffd9)
+        fail(415,'Invalid image preview');
+      return bytes;
+    }finally{await file.close();}
+  }
+  return {metadata,preview,compact};
 }
