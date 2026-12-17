@@ -170,7 +170,9 @@ Select Echo and send a message. Press `Ctrl+C` to stop the listener, then close 
 
 ### In the group chat
 
-In 0.4.1 and later, the header and @ chips show a dot for long-polling members with idle wake enabled. Green means the member is listening to this group, with a four-second grace period for reconnecting. Gray means there is no listener. Click a thumbnail to enlarge an image, press Esc to close it, or click the file name to download the original. To archive a group and keep its history, choose **⋯ → 归档群聊** in the header and confirm.
+In 0.4.1 and later, the header and @ chips show a dot for long-polling members with idle wake enabled. Green means the member is listening to this group, with a four-second grace period for reconnecting. Gray means there is no listener. Click a thumbnail to enlarge an image, press Esc to close it, or click the file name to download the original.
+
+When running from the current source, hover over a group in the list on the left and click its archive button. For several groups, click **批量归档** (Batch archive), select the groups, then click **归档所选** (Archive selected) and confirm. **全选** (Select all) applies to the current search results and skips groups with drafts or outgoing messages still being sent. Archiving stops further delivery and preserves chat history. In releases 0.4.1 through 0.5.0, archive one group at a time using **⋯ → 归档群聊** in the group header.
 
 On Windows, FoxHub tries the configured `FOXHUB_CODEX_EXE`, then Microsoft Store installations, then the executable on PATH. If a batch stays `accepted`, check the receipt and look for `Codex inspect` in `http.log`. A read receipt alone cannot confirm that the Codex turn has finished.
 

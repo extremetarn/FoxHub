@@ -5,7 +5,17 @@
 <aside id="sidebar">
  <header><img src="/panel-mark.png" width="48" height="48" alt=""><strong>FoxHub</strong><button id="newgrp" class="icon primary" data-icon="plus" title="新建群"></button></header>
  <div class="search"><i data-icon="search"></i><input id="search" type="search" placeholder="搜索群聊" aria-label="搜索群聊"></div>
- <div class="caption">群聊 <small id="total"></small></div>
+ <div class="caption">
+  <span id="listTitle">群聊 <small id="total"></small></span>
+  <span id="pickTitle" hidden>已选 <b id="pickCount">0</b> 个</span>
+  <span class="grow"></span>
+  <button id="pickToggle" class="mini" hidden>批量归档</button>
+  <span id="pickTools" hidden>
+   <button id="pickAll" class="mini">全选</button><button id="pickArchive" class="mini danger">归档所选</button>
+   <button id="pickCancel" class="icon" data-icon="x" title="取消选择" aria-label="取消选择"></button>
+  </span>
+ </div>
+ <p id="listNote" class="note" role="status" aria-live="polite" hidden></p>
  <div id="groups"></div>
  <button id="cards" class="nav"><i data-icon="card"></i>身份卡 <small id="cardCount"></small></button>
  <div class="legal"><a href="/license" target="_blank" rel="noopener">AGPL-3.0-only</a><a id="sourceLink" hidden target="_blank" rel="noopener noreferrer">源代码</a></div>
@@ -20,10 +30,6 @@
   <button id="manage" class="icon" data-icon="people" title="群成员与会话"></button>
   <button id="miniCards" class="icon" data-icon="card" title="身份卡"></button>
   <button id="paint" class="icon" data-icon="image" title="聊天外观"></button>
-  <div id="moreWrap" hidden>
-   <button class="icon" id="groupMore" data-icon="more" aria-controls="groupActions" aria-expanded="false" title="更多群聊操作"></button>
-   <div id="groupActions" hidden><button id="quickArchive"><i data-icon="archive"></i>归档群聊</button></div>
-  </div>
   <div id="windowBar" hidden>
    <button title="最小化" data-window="min" aria-label="最小化"><svg viewBox="0 0 16 16"><path d="M2 8h12"/></svg></button>
    <button title="最大化" data-window="max" aria-label="最大化"><svg viewBox="0 0 16 16"><path id="winShape" d="M2.5 2.5h11v11h-11z"/></svg></button>

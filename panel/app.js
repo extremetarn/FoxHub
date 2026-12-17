@@ -3,7 +3,6 @@
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths={
- more:'M5 12h.01M12 12h.01M19 12h.01M6 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0M13 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0M20 12a1 1 0 1 1-2 0 1 1 0 1 1 2 0',
  archive:'M3 4h18v5H3zM5 9v11h14V9M10 13h4',
  download:'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
  plus:'M5 12h14M12 5v14',x:'M6 6l12 12M18 6L6 18',menu:'M3 6h18M3 12h18M3 18h18',
@@ -52,18 +51,127 @@ function stamp(iso,date=false){
  return date?`${d.getMonth()+1}月${d.getDate()}日`:d.toTimeString().slice(0,5);
 }
 const today=iso=>new Date(iso).toDateString()===new Date().toDateString();
+// Archiving lives in the group list: every row carries its own command, and a picking mode archives
+// several groups after one confirmation. The selection never reaches past the current search.
+let picking=false,noteTimer;
+const picked=new Set(),archiving=new Set();
+const shown=()=>{const q=$('search').value.toLowerCase().trim();return groups.filter(g=>g.name.toLowerCase().includes(q));};
+const unsent=d=>!!(d&&(d.text.trim()||d.files.length));
+const ready=g=>!drafts.get(g.group_id)?.sending&&!unsent(drafts.get(g.group_id));
+function note(text,keep=false,tone='info'){
+ clearTimeout(noteTimer);
+ const el=$('listNote');
+ el.hidden=!text;el.textContent=text;el.dataset.tone=tone;el.scrollTop=0;
+ if(text&&!keep)noteTimer=setTimeout(()=>{el.hidden=true;},6000);
+}
+function renderPick(){
+ const free=shown().filter(ready),pending=archiving.size>0;
+ // A slow archive must not silently discard a new draft typed after confirmation.
+ $('composeBox').inert=archiving.has(selectedGroupId);
+ $('search').disabled=pending;
+ $('pickToggle').disabled=pending;
+ $('pickToggle').hidden=picking||!groups.length;
+ $('pickTools').hidden=!picking;$('listTitle').hidden=picking;$('pickTitle').hidden=!picking;
+ $('pickCount').textContent=picked.size;
+ $('pickAll').textContent=free.length&&free.every(g=>picked.has(g.group_id))?'取消全选':'全选';
+ $('pickAll').disabled=pending||!free.length;
+ $('pickArchive').disabled=pending||!picked.size;
+ $('pickArchive').textContent=pending?'归档中…':'归档所选';
+ $('pickCancel').disabled=pending;
+}
+function setPicking(on){
+ picking=on&&groups.length>0;
+ if(!picking)picked.clear();
+ note('');renderSidebar();
+ (picking?$('groups').querySelector('.grp input')||$('search'):$('pickToggle')).focus();
+}
 function renderSidebar(){
- const q=$('search').value.toLowerCase().trim();
+ if(picking&&!groups.length)picking=false;
+ const list=shown(),box=$('groups'),top=box.scrollTop;
+ const active=document.activeElement?.closest?.('#groups .grp,#groups .rowArchive');
+ const focusId=active?.dataset.id??active?.dataset.archive;
+ if(picked.size){
+  const visible=new Set(list.map(g=>g.group_id));
+  for(const id of picked)if(!visible.has(id))picked.delete(id);
+ }
  $('total').textContent=groups.length;
  $('cardCount').textContent=cards.length;
  $('myself').innerHTML=avatar('owner')+`<b>${nameOf('owner')}</b>`;
- $('groups').innerHTML=groups.filter(g=>g.name.toLowerCase().includes(q)).map(g=>`<button class="grp ${g===current()?'sel':''}" data-id="${esc(g.group_id)}">
- <span class="emblem">${(g.members.length?g.members:['owner']).slice(0,2).map(id=>avatar(id)).join('')}</span>
+ box.innerHTML=list.map(g=>{
+  const tag=picking?'label':'button',on=picking?picked.has(g.group_id):g===current();
+  return `<div class="grpWrap"><${tag} class="grp${on?' sel':''}${picking?' pick':''}" data-id="${esc(g.group_id)}">
+ <span class="emblem">${(g.members.length?g.members:['owner']).slice(0,2).map(id=>avatar(id)).join('')}${picking?`<input type="checkbox" aria-label="选择 ${esc(g.name)}"${on?' checked':''}${archiving.size?' disabled':''}>`:''}</span>
  <div class="grow"><div class="line"><b>${esc(g.name)}</b><small>${g.last_time?stamp(g.last_time,!today(g.last_time)):''}</small></div>
- <div class="preview">${esc(g.preview||(g.members.length?'还没有消息':'点击添加成员'))}</div></div></button>`).join('')||'<p class="note">没有找到群聊</p>';
+ <div class="preview">${esc(g.preview||(g.members.length?'还没有消息':'点击添加成员'))}</div></div></${tag}>${picking?'':`<button class="rowArchive" data-archive="${esc(g.group_id)}" title="归档「${esc(g.name)}」" aria-label="归档「${esc(g.name)}」">${icon('archive')}</button>`}</div>`;
+ }).join('')||'<p class="note">没有找到群聊</p>';
+ box.scrollTop=top;
+ if(focusId)box.querySelector((active.classList.contains('rowArchive')?'[data-archive="':'[data-id="')+CSS.escape(focusId)+'"]'+(picking?' input':''))?.focus({preventScroll:true});
+ renderPick();
+}
+async function archiveGroups(ids){
+ if(archiving.size)return;
+ const byId=new Map(groups.map(g=>[g.group_id,g]));
+ const targets=[...new Set(ids)].map(id=>byId.get(id)).filter(Boolean);
+ if(!targets.length)return;
+ const busy=[],list=[];
+ for(const g of targets)(drafts.get(g.group_id)?.sending?busy:list).push(g);
+ const quote=g=>'「'+g.name+'」',names=items=>items.map(quote).join('、');
+ if(!list.length)return note(names(busy)+'的消息正在发送，请稍后再归档');
+ const lost=list.filter(g=>unsent(drafts.get(g.group_id)));
+ const text='归档'+(list.length===1?quote(list[0]):'这 '+list.length+' 个群')+'并停止后续投递？历史记录会保留。'
+  +(list.length>1?'\n\n'+names(list):'')
+  +(lost.length?'\n\n'+names(lost)+'有未发送的草稿，归档后会丢失。':'')
+  +(busy.length?'\n\n'+names(busy)+'的消息正在发送，这次不会归档。':'');
+ if(!confirm(text))return;
+ for(const g of list)archiving.add(g.group_id);
+ renderSidebar();
+ const done=[],failed=[];
+ for(const g of list){
+  try{await api('/v1/groups/'+g.group_id+'/archive',{revision:g.revision});done.push(g);picked.delete(g.group_id);}
+  catch(e){failed.push(quote(g)+'（'+e.message+'）');}
+ }
+ for(const g of done)drafts.delete(g.group_id);
+ // The open group may be gone: move to its neighbour before the next repaint so no draft is left dangling.
+ const archivedIds=new Set(done.map(g=>g.group_id));
+ if(archivedIds.has(selectedGroupId)){
+  const order=groups.map(g=>g.group_id),at=order.indexOf(selectedGroupId);
+  selectGroup([...order.slice(at+1),...order.slice(0,at)].find(id=>!archivedIds.has(id))??null,true);
+ }
+ if(picking&&!picked.size)picking=false;
+ const success=done.length?'已归档'+(done.length>3?' '+done.length+' 个群':names(done))+'。':'';
+ if(failed.length)note(success+'未能归档'+failed.join('、')+(picking?'，已保留勾选，可以重试。':'。')+(busy.length?names(busy)+'正在发送，未归档。':''),picking,'error');
+ else note(success+(busy.length?names(busy)+'的消息正在发送，未归档'+(picking?'，已保留勾选':'')+'。':''),picking&&!!busy.length);
+ try{await refreshGroups();}
+ finally{archiving.clear();renderSidebar();}
 }
 $('search').oninput=renderSidebar;
-$('groups').onclick=e=>{const el=e.target.closest('.grp');if(el)selectGroup(el.dataset.id);};
+$('groups').onclick=e=>{
+ const one=e.target.closest('.rowArchive');
+ if(one){void archiveGroups([one.dataset.archive]);return;}
+ const el=e.target.closest('.grp');
+ if(el&&!picking)selectGroup(el.dataset.id);
+};
+$('groups').onchange=e=>{
+ const box=e.target.closest('.grp input');
+ if(!box)return;
+ const id=box.closest('.grp').dataset.id;
+ if(box.checked)picked.add(id);else picked.delete(id);
+ note('');renderSidebar();
+};
+$('pickToggle').onclick=()=>setPicking(true);
+$('pickCancel').onclick=()=>setPicking(false);
+$('pickAll').onclick=()=>{
+ const list=shown(),free=list.filter(ready);
+ const clear=free.length&&free.every(g=>picked.has(g.group_id));
+ if(clear)picked.clear();
+ else for(const g of free)picked.add(g.group_id);
+ note(clear||free.length===list.length?'':'有 '+(list.length-free.length)+' 个群存在未发送的草稿或正在发送，没有自动勾选；可以单独勾选。',true);
+ renderSidebar();
+};
+$('pickArchive').onclick=()=>{void archiveGroups([...picked]);};
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&picking&&!archiving.size&&!document.querySelector('dialog[open]'))setPicking(false);
+});
 $('menu').onclick=()=>document.body.classList.toggle('list');
 document.querySelector('main').addEventListener('click',e=>{if(document.body.classList.contains('list')){document.body.classList.remove('list');e.stopPropagation();}},true);
 const waitMember=id=>listensForMessages(card(id));
@@ -83,44 +191,10 @@ function renderPresence(g){
  el.title=eligible.map(id=>card(id).name+(live.has(id)?' · 监听中':' · 未监听')).join('\n');
 }
 
-const more=$('groupMore'),actions=$('groupActions');
-function toggleActions(open){
- actions.hidden=!open;
- more.setAttribute('aria-expanded',String(open));
- if(open)$('quickArchive').focus();
-}
-more.onclick=()=>toggleActions(actions.hidden);
-document.addEventListener('pointerdown',e=>{
- if(!actions.hidden&&!e.target.closest('#moreWrap'))toggleActions(false);
-});
-$('moreWrap').addEventListener('focusout',e=>{
- if(!actions.hidden&&!$('moreWrap').contains(e.relatedTarget))toggleActions(false);
-});
-document.addEventListener('keydown',e=>{
- if(e.key==='Escape'&&!actions.hidden){toggleActions(false);more.focus();}
-});
-async function archiveGroup(g){
- if(!g||g.group_id!==current()?.group_id)throw Error('群聊已切换，请重新选择');
- const unsent=drafts.get(g.group_id);
- if(unsent?.sending)throw Error('消息正在发送，请稍后再归档');
- const note=unsent?.text.trim()||unsent?.files.length?'未发送的草稿将会丢失。':'';
- if(!confirm('归档「'+g.name+'」并停止后续投递？历史记录会保留。'+note))return;
- await api('/v1/groups/'+g.group_id+'/archive',{revision:g.revision});
- drafts.delete(g.group_id);
- $('sheet').close();
- await refreshGroups();
-}
-$('quickArchive').onclick=async()=>{
- const g=current();
- toggleActions(false);more.focus();
- try{await archiveGroup(g);}catch(e){hint(e.message);}
-};
-
 function renderHead(){
  const g=current();
  $('composeBox').hidden=!g;
  $('manage').disabled=!g;
- $('moreWrap').hidden=!g;
  renderPresence(g);
  $('gbName').textContent=g?.name??'群聊';
  $('gbInfo').textContent=g?`${g.members.length+1} 位成员${g.zcode_binding==='creating'||g.codex_binding==='creating'?' · 有会话等待绑定':''}${Object.values(g.agent_bindings||{}).some(p=>p.error)?' · 项目绑定失败':Object.values(g.agent_bindings||{}).some(p=>p.state==='creating')?' · 等待项目会话':''}`:'FoxHub';
@@ -140,6 +214,7 @@ function typedNames(text,g){
 }
 function renderComposer(){
  const d=draft(),g=current();
+ if(picking)renderPick();
  const available=g.members.filter(id=>card(id).enabled);
  for(const id of d.to)if(!available.includes(id)){d.to.delete(id);d.changed=true;}
  const selected=new Set([...d.to,...typedNames(d.text,g)]);
@@ -258,11 +333,10 @@ function paint(rows,append=false,live=false){
  if(append)$('messages').append(frag);else $('messages').replaceChildren(frag);
  blank(!view.items.length,'聊点什么吧',current()?.members.length?'选择下方的收件人，发出第一条消息':'点击右上角的成员按钮，邀请 Agent 加入');
 }
-function selectGroup(gid){
+function selectGroup(gid,fromList=false){
  if(!groups.some(g=>g.group_id===gid))gid=null;
- document.body.classList.remove('list');
+ if(!fromList)document.body.classList.remove('list');
  if(view&&selectedGroupId===gid)return;
- toggleActions(false);
  if(lightbox.open)lightbox.close();
  selectedGroupId=gid;view={gid,items:[],loaded:false,rev:-1};
  $('messages').replaceChildren();$('older').hidden=true;$('jump').hidden=true;
@@ -356,7 +430,13 @@ async function refreshGroups(prefer){
 }
 async function poll(){await refreshGroups();setTimeout(poll,document.hidden?5500:1450);}
 function resize(){const el=$('input');el.style.height='';el.style.height=Math.min(el.scrollHeight+2,innerHeight*.18)+'px';}
-$('input').oninput=()=>{const d=draft(),was=d.text;d.text=$('input').value;if(/[@＠]/.test(was+d.text))renderComposer();resize();};
+$('input').oninput=()=>{
+ const d=draft(),was=d.text;
+ d.text=$('input').value;
+ if(/[@＠]/.test(was+d.text))renderComposer();
+ else if(picking&&!!was.trim()!==!!d.text.trim())renderPick();
+ resize();
+};
 $('input').onkeydown=e=>{if(!e.isComposing&&e.key==='Enter'&&!e.shiftKey){e.preventDefault();if(!e.repeat)void send();}};
 $('attach').onclick=()=>$('fileInput').click();
 $('fileInput').onchange=e=>{draft().files.push(...Array.from(e.target.files,file=>({file,key:crypto.randomUUID()})));e.target.value='';renderComposer();};
@@ -364,7 +444,7 @@ $('uploads').onclick=e=>{const b=e.target.closest('button');if(b){draft().files.
 $('send').onclick=send;
 async function send(){
  const d=draft(),g=current();
- if(!g||d.sending)return;
+ if(!g||d.sending||archiving.has(g.group_id))return;
  const text=d.text.trim(),files=d.files.slice(),to=new Set(d.to);
  if(d.changed)return renderComposer();
  for(const id of typedNames(text,g))to.add(id);
@@ -852,7 +932,7 @@ function manage(){
  <div class="section"><div class="line"><b class="grow">通过身份卡邀请</b><button id="toCards" class="soft">管理身份卡</button></div>
  <div id="members"></div></div>
  <div class="section line"><div class="grow"><b>ZCode</b><div class="note" id="zcodeHint">${extension?'插件在线':'检查状态中…'}</div></div><button id="zcodeLaunch" disabled>检查中</button></div>
- <div class="btns"><button class="danger" id="archiveGrp">归档群聊</button><button class="primary" id="apply">保存成员</button></div>`);
+ <div class="btns"><button class="primary" id="apply">保存成员</button></div>`);
  const readProjects=choices($('members'),g.members,g.agent_bindings);
  for(const btn of $('members').querySelectorAll('.retry')){
    btn.onclick=async()=>{
@@ -873,7 +953,6 @@ function manage(){
    });
  }
  action('apply',async()=>{await api('/panel-members',{group_id:g.group_id,revision:g.revision,ids:checked($('members')),agent_projects:readProjects()});await done();});
- action('archiveGrp',()=>archiveGroup(g));
  const btn=$('zcodeLaunch'),z=$('zcodeHint');
  api('/v1/zcode/state').then(r=>{btn.disabled=r.running;btn.textContent=r.running?'运行中':'启动 ZCode';z.textContent=r.extension?'插件在线':r.running?'插件未连接':'未运行';}).catch(e=>z.textContent=e.message);
  action('zcodeLaunch',async()=>{const r=await api('/v1/zcode/launch',{});z.textContent=r.launched?'已发出启动命令':r.reason;});
