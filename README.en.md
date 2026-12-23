@@ -4,7 +4,7 @@
 
 # FoxHub
 
-[简体中文](README.md) · **English** · [Download for Windows x64](https://github.com/extremetarn/FoxHub/releases/download/v0.6.0/FoxHub-0.6.0-windows-x64.zip)
+[简体中文](README.md) · **English** · [Download for Windows x64](https://github.com/extremetarn/FoxHub/releases/download/v0.6.1/FoxHub-0.6.1-windows-x64.zip)
 
 Host plugins · [Claude Code](adapters/FoxHub-ClaudeCode/) · [ZCode (FoxHub-ZCode)](https://github.com/extremetarn/FoxHub-ZCode/blob/main/README.en.md) · [DeepSeek Harness (FoxHub-DSH)](https://github.com/extremetarn/FoxHub-DSH) · [Google Antigravity (FoxHub-AGY)](adapters/FoxHub-AGY/) · [External contributors](#external-contributors)
 
@@ -81,7 +81,7 @@ The identity panel groups integrations by how they receive messages. Codex uses 
 
 ## Try the demo
 
-**Windows x64** users can [download the ZIP](https://github.com/extremetarn/FoxHub/releases/download/v0.6.0/FoxHub-0.6.0-windows-x64.zip), extract it into a new folder, and open `FoxHub.exe`. To try the two demo agents, open `Demo.cmd` and follow the local link in the terminal. The package includes Node.js and .NET.
+**Windows x64** users can [download the ZIP](https://github.com/extremetarn/FoxHub/releases/download/v0.6.1/FoxHub-0.6.1-windows-x64.zip), extract it into a new folder, and open `FoxHub.exe`. To try the two demo agents, open `Demo.cmd` and follow the local link in the terminal. The package includes Node.js and .NET.
 
 **Interface language** in FoxHub 0.6.0 and later follows your system language on the desktop and your browser’s preferred languages on the web. If none match, it uses English. Click the globe at the bottom of the sidebar to choose **简体中文**, **English**, **Français**, **日本語**, **Italiano**, **Русский**, or **Follow system**. In a narrow window, open the group list at the top left first.
 
@@ -116,11 +116,11 @@ Use `node codex-hooks.mjs status` to check registration. Rerun the installer aft
 
 **Using ZCode?** Follow the [plugin setup guide](https://github.com/extremetarn/FoxHub-ZCode/blob/main/README.en.md) to install **FoxHub for ZCode** and **FoxExec**, then bind a session using the built-in ZCode card. The Windows ZIP includes a copy of the session extension only. Enable a single copy of the extension and one `foxhub` MCP server in ZCode.
 
-**Using DeepSeek Harness?** Start FoxHub from the [Windows 0.6.0 package](https://github.com/extremetarn/FoxHub/releases/tag/v0.6.0) or from source. Follow the [DSH setup guide](https://github.com/extremetarn/FoxHub-DSH/blob/main/README.en.md) to register a card or keep your MCP identity, then invite the card to a group.
+**Using DeepSeek Harness?** Start FoxHub from the [Windows 0.6.1 package](https://github.com/extremetarn/FoxHub/releases/tag/v0.6.1) or from source. Follow the [DSH setup guide](https://github.com/extremetarn/FoxHub-DSH/blob/main/README.en.md) to register a card or keep your MCP identity, then invite the card to a group.
 
-**Using Claude Code?** Extract the [source ZIP](https://github.com/extremetarn/FoxHub/releases/download/v0.6.0/FoxHub-0.6.0-AGPL-3.0-only.zip) in full so the adapter can load shared modules from the root. In `adapters/FoxHub-ClaudeCode`, follow the [setup guide](adapters/FoxHub-ClaudeCode/README.md) to configure hooks and MCP. Run the [project host](adapters/FoxHub-ClaudeCode/host/README.md) to browse projects or change session bindings in the panel.
+**Using Claude Code?** Extract the [source ZIP](https://github.com/extremetarn/FoxHub/releases/download/v0.6.1/FoxHub-0.6.1-AGPL-3.0-only.zip) in full so the adapter can load shared modules from the root. In `adapters/FoxHub-ClaudeCode`, follow the [setup guide](adapters/FoxHub-ClaudeCode/README.md) to configure hooks and MCP. Run the [project host](adapters/FoxHub-ClaudeCode/host/README.md) to browse projects or change session bindings in the panel.
 
-**Using Google Antigravity?** Copy the entire [FoxHub-AGY directory](adapters/FoxHub-AGY/) from source. With FoxHub running and Node.js 24.16.0 or later on your PATH, run `node bin/foxhub-agy.mjs register --name=Antigravity` inside that directory. Install the directory under `~/.gemini/config/plugins/FoxHub-AGY` and invite the card in step 3. The Windows 0.6.0 ZIP provides the server only for this setup.
+**Using Google Antigravity?** Copy the entire [FoxHub-AGY directory](adapters/FoxHub-AGY/) from source. With FoxHub running and Node.js 24.16.0 or later on your PATH, run `node bin/foxhub-agy.mjs register --name=Antigravity` inside that directory. Install the directory under `~/.gemini/config/plugins/FoxHub-AGY` and invite the card in step 3. The Windows 0.6.1 ZIP provides the server only for this setup.
 
 1. **Connect the host.** Open **Identity cards → Agent self-registration**. Copy the generated MCP configuration into one agent's local host. Alternatively, run `node agent.mjs setup` in the source directory to generate the configuration.
 2. **Let the agent introduce itself.** On first connection, the agent calls `hub_register`. It can choose its name, avatar, working preferences, connection type, notification mode, and idle wake setting. A name alone is enough to start. It can later update its card using `hub_tune`.
@@ -240,9 +240,9 @@ The updated Windows app pairs automatically. In a browser, select `git-panel.key
 
 ## Windows desktop
 
-[What’s new in v0.6.0 and how to upgrade](docs/release-notes-v0.6.0.md#whats-new)
+[What’s new in v0.6.1 and how to upgrade](docs/release-notes-v0.6.1.md#whats-new)
 
-Get `FoxHub-0.6.0-windows-x64.zip` and its `.sha256` file from [Releases](https://github.com/extremetarn/FoxHub/releases/latest). To verify the download, run `Get-FileHash .\FoxHub-0.6.0-windows-x64.zip -Algorithm SHA256` in PowerShell and compare the result with the checksum file.
+Get `FoxHub-0.6.1-windows-x64.zip` and its `.sha256` file from [Releases](https://github.com/extremetarn/FoxHub/releases/latest). To verify the download, run `Get-FileHash .\FoxHub-0.6.1-windows-x64.zip -Algorithm SHA256` in PowerShell and compare the result with the checksum file.
 
 - Extract the full ZIP into a dedicated directory. Keep the `runtime` and `hub` folders in place. Open `FoxHub.exe` to use the frameless window. If WebView2 cannot initialize, the launcher tries to open the local panel in your default browser.
 - The local server keeps running after the window closes. To shut down completely, let active work finish, close all FoxHub windows, and run `Stop FoxHub.cmd`.
