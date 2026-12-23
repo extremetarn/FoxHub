@@ -109,6 +109,12 @@ test('every menu language has a complete local catalog with matching placeholder
       assert.equal(typeof value,'string',key);
       if(key!=='个')assert.ok(value.trim(),key);
       if(code!=='ja')assert.doesNotMatch(value,/\p{Script=Han}/u,key);
+      // These locales, like English, separate words and sentences with spaces.
+      // UI fragments can touch a label, an operation ID or a service diagnostic.
+      if(['fr','it','ru'].includes(code)){
+        if(english[key].endsWith(' '))assert.match(value,/ $/,`${code} missing trailing space in ${key}`);
+        if(english[key].startsWith(' '))assert.match(value,/^[\s\p{P}]/u,`${code} missing separator in ${key}`);
+      }
       assert.deepEqual(slots(value),slots(key),key);
       assert.equal(value.split('\n').length,key.split('\n').length,key);
       for(const [,n,forms] of value.matchAll(/\{(\d+):([^{}]+)\}/g)){
@@ -122,6 +128,43 @@ test('every menu language has a complete local catalog with matching placeholder
     assert.equal(ui.panelStatus('本地落后 2 个提交，请先同步。'),ui.tr('本地落后 {0} 个提交，请先同步。',2));
     assert.equal(ui.panelStatus('host: 发送'),'host: 发送');
   }
+});
+
+test('plugin notices, Git filters and compound errors keep their separators',async()=>{
+  const handoff=app.slice(app.indexOf('const handoffWarning='),app.indexOf('let handoffView='));
+  const describe=runPanel('(tr,card)=>{'+handoff+'\nreturn handoffText(card,{plugin:true});}');
+  const git=read('git.js');
+  const filters=git.slice(git.indexOf('const kinds='),git.indexOf('const button='));
+  const render=runPanel('tr=>{'+filters+'\nrenderFilters([]);return filters.innerHTML;}',{
+    document:{createElement:()=>({setAttribute(){}})},list:{before(){}}
+  });
+  for(const code of ['en','fr','it','ru']){
+    const {tr,ready,panelStatus}=panel([code]);
+    await ready;
+    const card={capabilities:{send:true},handoff_recent:false};
+    const text=describe(tr,card);
+    assert.ok(text.startsWith(tr('已授权。').trimEnd()+' '),code);
+    assert.doesNotMatch(text,/\.\p{L}/u,code);
+    assert.ok(text.includes('FoxHub-DSH'),code);
+    const timeout='Git 网络传输超时，请检查服务器、网络和代理。';
+    const warning='推送结果待核实，请先检查远端。';
+    assert.equal(panelStatus(timeout+warning),tr(timeout).trimEnd()+' '+tr(warning),code);
+    const html=render(tr);
+    for(const kind of ['变更','新增','删除']){
+      assert.ok(html.includes('title="'+tr('只看').trimEnd()+' '+tr(kind)+'"'),code+' '+kind);
+    }
+    for(const key of ['，稍后重试将复用同一操作不重复创建）','，稍后可用换绑绑定）']){
+      assert.match(tr(key),/^\)\. /,code);
+    }
+  }
+});
+
+test('Italian uses distinct labels for pushing commits and sending chat messages',async()=>{
+  const ui=panel(['it']);
+  await ui.ready;
+  assert.equal(ui.tr('发送'),'Invia');
+  assert.equal(ui.tr('推送'),'Push');
+  assert.equal(ui.tr('提交并推送'),'Commit e push');
 });
 
 test('regional preferences, lazy loading, caching, and returning to system language',async()=>{
@@ -158,6 +201,20 @@ test('member counts use locale-specific noun forms',async()=>{
     const ui=panel([code]);
     await ui.ready;
     for(const [n,value] of Object.entries(counts))assert.equal(ui.tr('{0} 位成员',Number(n)),value);
+  }
+});
+
+test('skipped archive groups use singular and plural forms',async()=>{
+  const skipped='有 {0} 个群存在未发送的草稿或正在发送，没有自动勾选；可以单独勾选。';
+  for(const [code,forms] of Object.entries({
+    fr:{1:'groupe',2:'groupes'},it:{1:'gruppo',2:'gruppi'},
+    ru:{1:'группу',2:'группы',5:'групп',11:'групп',21:'группу'}
+  })){
+    const ui=panel([code]);
+    await ui.ready;
+    for(const [n,noun] of Object.entries(forms)){
+      assert.ok(ui.tr(skipped,Number(n)).includes(n+' '+noun+' '),code+' '+n);
+    }
   }
 });
 

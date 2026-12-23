@@ -275,8 +275,15 @@ html.still *,html.still *::before{animation:none!important;transition:none!impor
 #photoName{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 #photoDownload,#closePhoto{display:inline-flex;align-items:center;justify-content:center;flex:none;color:white;border-radius:10px;text-decoration:none;padding:8px}
 #photoDownload:hover,#closePhoto:hover{background:#ffffff21}
-@media(max-width:490px){.groupMeta{gap:4px}#listenSummary{font-size:10px;gap:3px}#groupbar .icon{width:30px}#groupbar{gap:2px}#lightbox{padding:12px}}
-@media(max-width:380px){.desktop #groupbar{padding-right:4px}.desktop #gbInfo{display:none}}
+@media(max-width:490px){
+ .groupMeta{gap:4px}#listenSummary{gap:3px}#groupbar .icon{width:30px}#groupbar{gap:2px}#lightbox{padding:12px}
+ .cardFields .line:has(#photo),.cardFields+.btns{gap:6px}
+ .cardFields #choose,.cardFields #reset,.cardFields+.btns button{padding-inline:8px}
+}
+@media(max-width:380px){
+ .desktop #groupbar{padding-right:4px}.desktop #gbInfo{display:none}
+ #sheet:has(.cardFields){padding-inline:12px}
+}
 
 /* The language menu remains reachable from the drawer and the desktop sidebar. */
 footer{gap:4px}
