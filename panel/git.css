@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 #openGit{background:#f2efff;color:#6146be;font:600 14px "Segoe UI",sans-serif;gap:5px;padding:8px 11px}
 #openGit:hover{background:#e5dffe}
-#gitPanel,#gitPrompt{--edge:#e7e6ef;--ink:#25243b;--muted:#68697f;--paper:#f8f9fd;--mono:Consolas,"Cascadia Mono","Microsoft YaHei UI",monospace;color:var(--ink);border:1px solid #deddea;padding:0;border-radius:18px;box-shadow:0 20px 100px #29204b38;overflow:hidden}
+#gitPanel,#gitPrompt,#gitPicker{--edge:#e7e6ef;--ink:#25243b;--muted:#68697f;--paper:#f8f9fd;--mono:Consolas,"Cascadia Mono","Microsoft YaHei UI",monospace;color:var(--ink);border:1px solid #deddea;padding:0;border-radius:18px;box-shadow:0 20px 100px #29204b38;overflow:hidden}
 #gitPanel{width:min(1480px,96vw);height:min(980px,94dvh);max-width:100vw;max-height:100dvh}
 #gitPanel[open],#gitDesk,.gitRail,#gitViewer{display:flex;flex-direction:column;min-width:0;min-height:0}
-#gitPanel[open],#gitPrompt[open]{animation:pop .17s ease-out}
-#gitPanel::backdrop,#gitPrompt::backdrop{background:#29263f60;backdrop-filter:blur(3px)}
-#gitPanel button,#gitPrompt button{font-size:13px;white-space:nowrap}
+#gitPanel[open],#gitPrompt[open],#gitPicker[open]{animation:pop .17s ease-out}
+#gitPanel::backdrop,#gitPrompt::backdrop,#gitPicker::backdrop{background:#29263f60;backdrop-filter:blur(3px)}
+#gitPanel button,#gitPrompt button,#gitPicker button{font-size:13px;white-space:nowrap}
 #gitPanel button:focus-visible{outline-offset:-2px}
 .gitTop,.gitInfo,.gitTabs,.gitTools,.gitModes,.gitSet,.gitFile,#gitNav,#gitStats{display:flex;align-items:center;flex:none;gap:8px}
 .gitTop{padding:12px 15px 12px 21px;border-bottom:1px solid var(--edge)}
@@ -14,7 +14,42 @@
 .gitTop>i svg{width:23px;height:23px}
 #gitGroup,#gitBranch,#gitTracking,#gitPath,.gitFilename span,.gitFilename small{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;min-width:0}
 #gitGroup{color:var(--muted);margin-right:auto;font-size:13px}
-#gitRepos{width:min(45vw,600px);text-overflow:ellipsis;font:13px/1.5 var(--mono);padding:7px 12px}
+#gitRepos{width:min(40vw,600px);text-overflow:ellipsis;font:13px/1.5 var(--mono);padding:7px 12px}
+#gitClone{color:#6445c7;background:#efebff;padding:8px 10px;font-weight:600}
+#gitClone:hover{background:#e4deff}
+#gitTransfer{display:flex;align-items:center;gap:10px;padding:8px 16px;font-size:13px;color:#4d3c87;background:#f4f2ff}
+#gitProgress{width:clamp(44px,9vw,115px);height:8px;accent-color:var(--ac)}
+#gitPhase{flex:1;overflow-wrap:anywhere}
+#gitStop{padding:4px 9px;background:white;color:#6445c7}
+#gitElapsed{white-space:nowrap;font-variant-numeric:tabular-nums}
+#gitDetails .gitCloneFields input{font:13px/1.6 var(--mono)}
+#gitDetails #gitAuthHint{border-radius:9px;padding:9px 12px;background:#f4f2ff;color:#51407e;line-height:1.6}
+#gitDetails #gitClonePath{font:12px/1.6 var(--mono);color:#6b6b83;white-space:pre-wrap}
+.gitEntryActions{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap}
+.gitPathField{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
+.gitPathField button{color:#6044bb;padding:8px 11px}
+.gitFolderIcon{width:17px;height:14px;background:#ab9bec;clip-path:polygon(0 0,40% 0,56% 19%,100% 19%,100% 100%,0 100%);border-radius:3px}
+#gitPicker[open]{width:min(600px,95vw);height:min(580px,92dvh);display:flex;flex-direction:column;gap:10px;padding:18px 20px 16px;overflow:auto}
+#gitPlaces,.gitLocation,#gitCrumbs{display:flex;align-items:center;gap:5px;flex:none}
+#gitPlaces,#gitCrumbs{overflow:auto;scrollbar-width:thin}
+#gitPlaces button,.gitLocation button{flex:none;padding:5px 10px;border-radius:8px}
+#gitPlaces button{background:#f2efff;color:#6044bb}
+#gitPlaces button:hover,.gitLocation button:hover{background:#e5dffe}
+.gitLocation{background:var(--paper);border-radius:10px;padding:3px;min-width:0}
+#gitPicker #gitUp{font-size:17px;padding:2px 10px;border-right:1px solid var(--edge)}
+#gitCrumbs{flex:1;gap:0}
+#gitCrumbs button{padding:5px 7px}
+#gitCrumbs button:last-child{font-weight:600}
+#gitCrumbs svg,#gitFolders svg{width:14px;color:#9492a8}
+#gitPicker #gitFind{flex:none;font-size:13px;padding:7px 11px}
+#gitFolders{flex:1;overflow:auto;overscroll-behavior:contain;min-height:80px}
+#gitPicker .gitFolderRow{width:100%;justify-content:flex-start;gap:10px;white-space:normal;text-align:left;overflow-wrap:anywhere;padding:9px 10px}
+#gitFolders svg{margin-left:auto}
+#gitPicker button:focus-visible{outline-offset:-2px}
+#gitPicked{font:12px/1.55 var(--mono);overflow-wrap:anywhere;max-height:4.7em;overflow:auto;flex:none}
+#gitPicked:not(.danger){color:var(--muted)}
+#gitPicker .btns{margin:0;border-top:1px solid var(--edge);padding-top:12px}
+@media(max-width:490px){#gitPicker[open]{padding:14px;gap:8px}.gitPathField button{padding:8px}}
 #gitAdd{padding:8px}
 #gitAdd svg,#gitPush svg{width:16px;height:16px}
 #gitNotice{flex:none;padding:8px 18px;background:#eaf8f2;color:#1e7157;overflow-wrap:anywhere;font-size:13px}
@@ -141,6 +176,8 @@
  #gitPanel{width:100vw;height:100dvh;border:0;border-radius:0}
  .gitTop{flex-wrap:wrap;padding:6px 10px;gap:3px}
  #gitRepos{order:1;width:100%;font-size:12px}
+ #gitClone{padding:6px;font-size:12px!important}
+ #gitTransfer{padding:6px 9px;gap:6px;font-size:12px}
  .gitInfo{padding:6px 9px;gap:4px}
  #gitGroup{flex:1}
  .gitLayout{grid-template-columns:minmax(0,1fr)}
@@ -157,6 +194,6 @@
  #gitMessage{height:60px}
 }
 @media(max-width:490px){#openGit{padding:5px}#gitPanel #gitNav{display:none}#gitPanel #gitAdd{font-size:12px;padding:6px}.desktop #openGit{padding:5px}}
-@media(max-width:360px){#gitStats{display:none}#gitBranch{max-width:32%}}
+@media(max-width:400px){#gitGroup,#gitStats,.gitTop>i{display:none}#gitBranch{max-width:32%}.gitTop h2{margin-right:auto}#gitAdd svg{display:none}}
 @media(max-height:650px){#gitWrite{padding:5px 9px;gap:4px}#gitMessage{height:48px}.gitActions button{padding:6px 2px}.gitTabs,.gitTools{height:37px}.gitTop,.gitInfo{padding-top:3px;padding-bottom:3px}}
 @media(max-height:490px){.gitRail{overflow:auto}#gitList{min-height:110px}#gitMessage{height:42px}#gitKinds{padding:4px 8px}}

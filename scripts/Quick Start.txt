@@ -19,6 +19,8 @@ FoxHub · Windows x64
    安装位置改变后，请更新宿主配置中的程序和脚本路径，并保留原来的 FOXHUB_SLOT。
 6. 使用群顶栏的 Git 功能时，请先安装 Git 并添加到 PATH，仅关联可信仓库。
    桌面窗口会自动配对。浏览器需要选择数据目录里的 git-panel.key，请勿分享它。
+   点「浏览」选择本地仓库或克隆保存位置。克隆成功后自动关联本群。
+   HTTPS 推荐使用 Git Credential Manager。按浏览器或系统窗口提示登录，勿在地址中写令牌。
    默认在确认时自动暂存勾选的文件。关闭自动暂存后提交全部已暂存文件。
    未跟踪文件右侧的 ⋯ 可添加共享或本机忽略规则。推送前请核对目标和待推提交。
 
@@ -45,7 +47,10 @@ English
    After moving the folder, update the host's executable and script paths. Keep FOXHUB_SLOT.
 6. To use Git from a group header, install Git on PATH and link only trusted repositories.
    The desktop window pairs automatically. Browsers need git-panel.key from your state folder.
-   Keep this file private. Auto-stage commits checked files on confirmation. Manual mode
+   Keep this file private. Use 浏览 (browse) to select a local repository or a parent
+   folder for 克隆仓库 (clone). A successful clone links the repository to this group.
+   For HTTPS, use Git Credential Manager and follow browser or system prompts.
+   Keep tokens out of URLs. Auto-stage commits checked files on confirmation. Manual mode
    commits the whole index. Use ⋯ on untracked files to add shared or local ignore rules.
    Check the push target and outgoing commits.
 

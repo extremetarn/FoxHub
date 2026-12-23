@@ -56,6 +56,7 @@
  function controls(){
    const live=!!state&&!busy, writable=live&&!state.blocked;
    button('gitClose',!busy);button('gitAdd',!busy&&paired);button('gitRefresh',!busy);
+   button('gitClone',!busy&&paired);
    button('gitRemove',!busy&&repo);button('gitRepos',!busy);
    const push=state?.push, files=state?commitFiles():[], n=files.length;
    const reason=state?.blocked||(!n?(autoStage?'请勾选要提交的文件':'请先暂存要提交的文件'):state.staged.some(f=>f.blocked)?'暂存区含特殊路径，请在本机检查':'');
@@ -82,11 +83,16 @@
    button('gitLocal',live);button('gitHistory',live);
  }
  async function call(op,data={},key){
+   if(['clone','preview','push','commit-push'].includes(op)||(op==='review'&&data.push))
+     return remoteCall(op,data);
+   return post(op,data,key);
+ }
+ async function post(op,data,key,timeout=90000){
    if(current()?.group_id!==group.group_id||current().revision!==group.revision)throw Error('群聊已变化，请关闭 Git 后重新打开。');
    const res=await fetch('/panel-git/'+op,{
      method:'POST',headers:{'content-type':'application/json',...(key?{'x-foxhub-git':key}:{})},
      body:JSON.stringify({group_id:group.group_id,revision:group.revision,repo_id:repo?.id,index:state?.index,...data}),
-     signal:AbortSignal.timeout(op==='commit-push'?280000:op==='push'?155000:90000)
+     signal:AbortSignal.timeout(timeout)
    });
    const out=await res.json();
    if(res.status===401){
@@ -97,6 +103,44 @@
    if(!res.ok)throw Error(out.error||'Git 操作未完成。');
    if(op==='list')paired=true;
    return out;
+ }
+ async function remoteCall(op,data){
+   const request_id=crypto.randomUUID(),bar=$('gitTransfer'),stop=$('gitStop'),phase=$('gitPhase');
+   const started=Date.now();
+   let running=true,polling=false,stopping=false;
+   bar.hidden=false;phase.textContent=$('gitNotice').textContent||'正在连接…';notice();
+   $('gitProgress').removeAttribute('value');$('gitElapsed').textContent='0s';
+   stop.disabled=true;stop.textContent='取消';
+   const update=async()=>{
+     $('gitElapsed').textContent=Math.floor((Date.now()-started)/1000)+'s';
+     if(polling||stopping)return;
+     polling=true;
+     try{
+       const info=await post('progress',{request_id},null,4000);
+       if(!running||stopping||info.done)return;
+       phase.textContent=info.text;
+       stop.disabled=!info.cancel;
+       stop.textContent=info.pushing?'中止等待':'取消';
+       if(info.percent===undefined)$('gitProgress').removeAttribute('value');
+       else $('gitProgress').value=info.percent;
+     }catch{if(running)phase.textContent='暂未收到进度，正在等待本机 Git…';}
+     finally{polling=false;}
+   };
+   stop.onclick=async()=>{
+     stopping=true;stop.disabled=true;phase.textContent='正在取消，请稍候…';
+     try{
+       const result=await post('cancel',{request_id},null,7000);
+       if(running&&!result.cancel)stopping=false;
+     }catch{if(running){stopping=false;stop.disabled=false;phase.textContent='未确认取消，请重试。';}}
+   };
+   const timer=setInterval(update,800);
+   try{
+     // A combined commit/push may run two remote checks and one push.
+     const timeout=op==='clone'?1900000:op==='commit-push'?2400000:op==='push'?1560000:900000;
+     return await post(op,{...data,request_id},null,timeout);
+   }finally{
+     running=false;clearInterval(timer);stop.onclick=null;bar.hidden=true;
+   }
  }
  function pairPanel(){
    repo=state=null;repos=[];choices();clearView();
@@ -149,8 +193,8 @@
    clearView();choices();list.replaceChildren();$('gitWrite').hidden=$('gitAutoBar').hidden=true;
    $('gitEmpty').hidden=!!repo;desk.hidden=!repo;
    if(!repo){
-     $('gitEmpty').innerHTML=icon('branch')+'<h2>关联本群的第一个仓库</h2><p>选择本机 Git 仓库，查看文件差异、提交历史和待推送的更改。</p><button class="primary" id="gitFirst">关联本地仓库</button>';
-     $('gitFirst').onclick=addRepo;return;
+     $('gitEmpty').innerHTML=icon('branch')+'<h2>关联本群的第一个仓库</h2><p>从远端克隆项目，或打开本机已有的仓库。</p><div class="gitEntryActions"><button class="primary" id="gitFirstClone">克隆仓库</button><button class="soft" id="gitFirst">关联本地仓库</button></div>';
+     $('gitFirst').onclick=addRepo;$('gitFirstClone').onclick=cloneRepo;return;
    }
    saveDraft(localKey(),repo.id);
    $('gitMessage').value=messages.get(repo.id)||'';
@@ -182,14 +226,172 @@
    if(tab==='history')await showLog();
    else renderLocal(before);
  }
+ const picker=$('gitPicker');
+ const workspaces=()=>[...new Set(Object.entries(group).filter(([k,v])=>k.endsWith('_workspace')&&typeof v==='string'&&v).map(([,v])=>v))];
+ function pathField(id,placeholder,title){
+   return '<div class="gitPathField"><input id="'+id+'" required maxlength="4096" autocomplete="off" spellcheck="false" placeholder="'+placeholder+'">'+
+     '<button type="button" class="soft" id="'+id+'Browse" title="'+title+'" aria-label="'+title+'"><i class="gitFolderIcon"></i>浏览</button></div>';
+ }
+ function browse(input,title){
+   if(picker.open||!paired||busy)return;
+   const places=$('gitPlaces'),up=$('gitUp'),crumbs=$('gitCrumbs'),find=$('gitFind'),items=$('gitFolders'),chosen=$('gitPicked'),ok=$('gitChoose');
+   const rootOnly=input.id==='gitRoot';
+   let here,roots=false,seq=0;
+   const item=(name,fn)=>{
+     const b=document.createElement('button');
+     b.type='button';b.textContent=shownPath(name);b.onclick=fn;
+     return b;
+   };
+   const location=(label,path)=>{
+     const b=item(label,()=>open(path));
+     b.title=shownPath(path);
+     return b;
+   };
+   const render=()=>{
+     const query=find.value.trim().toLowerCase();
+     const names=here.children.filter(n=>n.toLowerCase().includes(query));
+     items.replaceChildren();items.scrollTop=0;
+     if(!names.length){items.innerHTML=center(query?'没有匹配的文件夹':'没有子文件夹');return;}
+     let offset=0;
+     function more(){
+       for(const name of names.slice(offset,offset+150)){
+         const b=location(name,here.path+(here.parent?here.root.at(-1):'')+name);
+         b.className='gitFolderRow';
+         b.insertAdjacentHTML('afterbegin','<i class="gitFolderIcon"></i>');
+         b.insertAdjacentHTML('beforeend',icon('right'));
+         items.append(b);
+       }
+       offset+=150;
+       if(offset<names.length){
+         const next=item('显示更多文件夹',()=>{next.remove();more();});
+         items.append(next);
+       }
+     }
+     more();
+   };
+   async function open(path,initial=false){
+     const request=++seq;
+     ok.disabled=find.disabled=up.disabled=true;
+     items.innerHTML=center('正在读取目录…');chosen.textContent='';chosen.classList.remove('danger');
+     try{
+       const data=await post('folders',{path,roots:!roots},null,10000);
+       if(request!==seq||!picker.open)return;
+       here=data;
+       if(!roots){
+         roots=true;
+         places.replaceChildren(location('主目录',data.home),...data.drives.map(d=>location(d,d)));
+         workspaces().forEach((dir,i)=>places.append(location('工作区'+(i?' '+(i+1):''),dir)));
+       }
+       let part=here.root;
+       const sep=part.at(-1);
+       crumbs.replaceChildren(location(part,part));
+       for(const name of here.path.slice(part.length).split(sep).filter(Boolean)){
+         part+=(part.endsWith(sep)?'':sep)+name;
+         crumbs.append(iconNode(),location(name,part));
+       }
+       crumbs.scrollLeft=crumbs.scrollWidth;
+       up.disabled=!here.parent;
+       find.value='';find.disabled=false;render();
+       chosen.textContent=(here.repo?'Git 仓库 · ':rootOnly?'请选择包含 .git 的仓库根目录 · ':'')+shownPath(here.path);
+       ok.disabled=rootOnly&&!here.repo;
+     }catch(e){
+       if(request!==seq||!picker.open)return;
+       if(initial&&path&&paired)return open();
+       items.innerHTML=center('无法打开文件夹');
+       chosen.classList.add('danger');chosen.textContent=e.name==='TimeoutError'?'读取超时，请换个位置重试。':e.message;
+       up.disabled=!here;
+       up.onclick=()=>open(here.path);
+       return;
+     }
+     up.onclick=()=>open(here.parent);
+   }
+   function iconNode(){
+     const i=document.createElement('i');i.innerHTML=icon('right');return i;
+   }
+   $('gitPickerTitle').textContent=title;
+   places.replaceChildren();crumbs.replaceChildren();find.value='';find.oninput=render;
+   $('gitPickerCancel').onclick=()=>picker.close();
+   ok.onclick=()=>{
+     if(!here||ok.disabled||!prompt.open||!input.isConnected)return;
+     input.value=here.path;
+     input.dispatchEvent(new Event('input',{bubbles:true}));
+     picker.close();
+     input.scrollLeft=input.scrollWidth;
+   };
+   picker.onclose=()=>{seq++;here=null;items.replaceChildren();};
+   picker.showModal();
+   const value=input.value.trim().replace(/^"(.*)"$/,'$1');
+   const start=/^(?:[a-z]:[\\/]|\/(?!\/))/i.test(value)?value:loadDraft('foxhub-clone-parent-'+group.group_id)||repo?.root.replace(/[^\\/]+$/,'')||undefined;
+   void open(start,true);
+ }
+ function enableBrowse(input){
+   const b=$(input.id+'Browse');
+   b.onclick=()=>browse(input,b.title);
+ }
+ let pendingClone;
+ function cloneHint(value){
+   if (/^(?:git@|ssh:\/\/)/i.test(value)) return 'SSH 使用本机密钥。请先核对主机指纹并解锁私钥，也可改用 HTTPS。';
+   if (/^http:\/\//i.test(value)) return 'HTTP 仅用于无需认证的仓库。登录请改用 HTTPS。';
+   if (/^https:\/\//i.test(value)){
+     let host;
+     try{host=new URL(value).hostname;}catch{return '请填写完整的 HTTPS 克隆地址。';}
+     const provider={'github.com':'GitHub','gitlab.com':'GitLab','bitbucket.org':'Bitbucket','dev.azure.com':'Azure DevOps'}[host];
+     if(provider||host.endsWith('.visualstudio.com'))return (provider||'Azure DevOps')+' 需要登录时，Git 凭据管理器会启动浏览器或系统授权。完成后自动继续。';
+     return (host==='gitee.com'?'Gitee':host==='gitcode.com'?'GitCode':host==='codeup.aliyun.com'?'阿里云 Codeup':'自建平台')+' 使用本机 Git 认证。需要令牌时请在系统凭据窗口输入，切勿拼入地址。';
+   }
+   return '支持 HTTPS、SSH 和本地仓库。请使用可信地址，不要在地址中附带密码或令牌。';
+ }
+ async function cloneRepo(){
+   if(!paired||busy)return;
+   const id=group.group_id;
+   const last=pendingClone?.id===id?pendingClone:null;
+   const html='<div class="gitCloneFields"><label for="gitSource">仓库地址</label>'+
+     pathField('gitSource','https://github.com/owner/repo.git','选择本地源仓库')+
+     '<p id="gitAuthHint" role="status"></p><label for="gitParent">保存到</label>'+
+     pathField('gitParent','选择保存位置或粘贴目录路径','选择保存位置')+
+     '<label for="gitFolder">新建文件夹</label><input id="gitFolder" required maxlength="180" placeholder="自动采用仓库名">'+
+     '<p id="gitClonePath"></p><p>克隆完成后自动关联本群。已有目录不会被覆盖。</p></div>';
+   const accepted=await ask('克隆到「'+group.name+'」',html,'克隆并关联',()=>{
+     const source=$('gitSource'),parent=$('gitParent'),folder=$('gitFolder');
+     enableBrowse(source);enableBrowse(parent);
+     source.value=last?.url||'';
+     parent.value=last?.parent||loadDraft('foxhub-clone-parent-'+id)||repo?.root.replace(/[^\\/]+$/,'')||'';
+     folder.value=last?.name||'';
+     let custom=!!last;
+     const update=()=>{
+       const url=source.value.trim(),dir=parent.value.trim().replace(/^"(.*)"$/,'$1');
+       const unsafe=/^https?:\/\/[^/]*@/i.test(url)&&!/^https:\/\/[\w.-]+@dev\.azure\.com\//i.test(url);
+       const secret=unsafe||/^(?:https?|ssh):\/\/.*[?#]|^ssh:\/\/[^/]*:[^/]*@/i.test(url);
+       if(!custom)folder.value=secret?'':url.replace(/[\\/]+$/,'').split(/[\\/:]/).at(-1).replace(/\.git$/i,'');
+       $('gitAuthHint').textContent=secret?'请移除地址中的账号、密码、令牌和查询参数。':cloneHint(url);
+       const name=folder.value.trim();
+       $('gitClonePath').textContent=dir&&name?dir.replace(/[\\/]+$/,'')+(dir.includes('\\')?'\\':'/')+name:'';
+       button('gitOK',!!url&&!!dir&&!!name&&!secret&&!/[\\/:*?"<>|]/.test(name));
+     };
+     source.oninput=parent.oninput=update;
+     folder.oninput=()=>{custom=!!folder.value;update();};
+     update();source.focus();
+   });
+   if(!accepted){pendingClone=null;return;}
+   const url=$('gitSource').value.trim(),parent=$('gitParent').value.trim().replace(/^"(.*)"$/,'$1'),name=$('gitFolder').value.trim();
+   pendingClone={id,url,parent,name};
+   await perform('正在准备克隆…',async()=>{
+     const {repo:added}=await call('clone',{url,parent,name});
+     pendingClone=null;saveDraft('foxhub-clone-parent-'+id,parent);
+     repos=(await call('list')).repos;await loadRepo(added.id);
+     return '已克隆并关联 '+name+'。';
+   });
+ }
+ $('gitClone').onclick=cloneRepo;
  function addRepo(){
-   const suggestions=[...new Set(Object.entries(group).filter(([k,v])=>k.endsWith('_workspace')&&typeof v==='string'&&v).map(([,v])=>v))];
-   const html='<label for="gitRoot">本机仓库根目录</label><input id="gitRoot" maxlength="4096" placeholder="粘贴包含 .git 的文件夹完整路径" autocomplete="off" required>'+
+   if(busy)return;
+   const suggestions=workspaces();
+   const html='<label for="gitRoot">本机仓库根目录</label>'+pathField('gitRoot','选择或粘贴包含 .git 的目录','选择本地仓库')+
      (suggestions.length?'<p>从本群工作区填入</p>'+suggestions.map((s,i)=>'<button type="button" class="gitSuggest" data-idx="'+i+'">'+esc(s)+'</button>').join(''):'')+
      '<p>只关联你信任的仓库。操作会使用本机 Git 配置、凭据和钩子。关联仅保存在本机，不会把代码发到群里。</p>';
    void (async()=>{
      if(!await ask('关联到「'+group.name+'」',html,'关联仓库',()=>{
-       $('gitRoot').focus();
+       enableBrowse($('gitRoot'));$('gitRoot').focus();
        for(const b of prompt.querySelectorAll('.gitSuggest'))b.onclick=()=>{$('gitRoot').value=suggestions[b.dataset.idx];$('gitRoot').focus();};
      }))return;
      const root=$('gitRoot').value.trim().replace(/^"(.*)"$/,'$1');

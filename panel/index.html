@@ -57,11 +57,17 @@
  <div class="gitTop">
   <i data-icon="branch"></i><h2 id="gitTitle">Git</h2><span id="gitGroup"></span>
   <select id="gitRepos" aria-label="切换本群仓库" hidden></select>
+  <button id="gitClone" class="soft" title="克隆仓库并关联本群" disabled>克隆仓库</button>
   <button id="gitAdd" title="关联本地仓库"><i data-icon="plus"></i>关联仓库</button>
   <button id="gitRefresh" class="icon" data-icon="refresh" title="刷新 Git 状态"></button>
   <button id="gitClose" class="icon" data-icon="x" title="关闭 Git"></button>
  </div>
  <div id="gitNotice" role="status" aria-live="polite" hidden></div>
+ <div id="gitTransfer" hidden>
+  <progress id="gitProgress" max="100" aria-label="Git 操作进度"></progress>
+  <span id="gitPhase" role="status"></span><small id="gitElapsed"></small>
+  <button id="gitStop" disabled>取消</button>
+ </div>
  <div id="gitEmpty" class="gitCenter"></div>
  <div id="gitDesk" hidden>
   <div class="gitInfo">
@@ -104,6 +110,18 @@
   <h2 id="gitQuestion"></h2><div id="gitDetails"></div>
   <div class="btns"><button value="cancel" formnovalidate autofocus>取消</button><button class="primary" id="gitOK" value="ok">确认</button></div>
  </form>
+</dialog>
+<dialog id="gitPicker" aria-labelledby="gitPickerTitle">
+ <h2 id="gitPickerTitle">选择文件夹</h2>
+ <div id="gitPlaces" aria-label="常用位置"></div>
+ <div class="gitLocation">
+  <button id="gitUp" title="上一级" aria-label="上一级" disabled>↑</button>
+  <nav id="gitCrumbs" aria-label="当前路径"></nav>
+ </div>
+ <input id="gitFind" type="search" placeholder="筛选当前目录下的文件夹" aria-label="筛选文件夹" autocomplete="off">
+ <div id="gitFolders" aria-label="文件夹列表"></div>
+ <div id="gitPicked" role="status"></div>
+ <div class="btns"><button id="gitPickerCancel">取消</button><button id="gitChoose" class="primary" disabled>选择此目录</button></div>
 </dialog>
 <dialog id="lightbox" aria-labelledby="photoName">
  <img id="largePhoto" alt="">

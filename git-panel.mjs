@@ -3,9 +3,11 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { constants, readFileSync, writeFileSync } from 'node:fs';
-import { appendFile, copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, unlink } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative } from 'node:path';
+import { appendFile, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, unlink } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join, parse, relative } from 'node:path';
 import { promisify, TextDecoder } from 'node:util';
+import { cloneSource, networkJobs, networkProblem, remoteEnvironment, remoteProfile, transfer } from './git-remote.mjs';
 
 const run = promisify(execFile);
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -13,7 +15,6 @@ const fail = (status, message) => { throw Object.assign(Error(message), { status
 const stale = () => fail(409, '分支或改动已经变化，请刷新后重新核对。');
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const MAX_FILES = 5000, MAX_DIFF = 512 * 1024, LOG_LIMIT = 60;
-const network = { timeout: 60000, network: true };
 const operationFiles = ['MERGE_HEAD','CHERRY_PICK_HEAD','REVERT_HEAD','rebase-apply','rebase-merge','sequencer','BISECT_START'];
 const decode = bytes => {
   try { return utf8.decode(bytes); }
@@ -21,10 +22,13 @@ const decode = bytes => {
 };
 const lines = s => s.replace(/\r?\n$/, '').split(/\r?\n/).filter(Boolean);
 function gitError(e, network) {
+  if (e.status) throw e;
   if (e.code === 'ENOENT') fail(503, '找不到 Git，请检查仓库目录和系统 PATH 中的 Git 安装。');
   if (e.killed) fail(504, 'Git 操作超时，结果待核实。请先刷新状态再操作。');
   if (e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') fail(413, 'Git 输出过大，请在本地 Git 中查看。');
   const err = String(e.stderr || '');
+  const problem=network&&networkProblem(err,network.profile);
+  if (problem) fail(502,problem);
   if (/index\.lock|cannot lock ref/i.test(err)) fail(409, 'Git 正在被其他进程使用，请稍后刷新。');
   if (/unknown (?:option|switch)|unrecognized argument/i.test(err)) fail(422,'本机 Git 不支持此操作，请安装较新版本的 Git。');
   if (/dubious ownership/i.test(err)) fail(403, 'Git 不信任此目录的所有者，请在本机核对仓库权限。');
@@ -53,8 +57,31 @@ async function git(root, args, { input, timeout = 20000, network = false, allow 
     env.GIT_ALTERNATE_OBJECT_DIRECTORIES=JSON.stringify(objects.original);
   }
   // Resolve the executable outside the repository. Paths and commit messages are data, never shell text.
-  const task = run('git', ['--no-pager', '-C', root, '-c', 'core.quotepath=false', '-c', 'color.ui=false',
-    '-c', 'core.fsmonitor=false', ...args], {
+  const prefix=['--no-pager','-C',root,'-c','core.quotepath=false','-c','color.ui=false','-c','core.fsmonitor=false'];
+  if (network) {
+    const {job,phase,profile}=network;
+    remoteEnvironment(env,profile,!!job);
+    if (job&&profile.protocol==='https') {
+      // An installed but unconfigured GCM can serve this command. Respect
+      // existing helpers (including URL-specific enterprise configuration).
+      const configured=await git(root,['config','--get-urlmatch','credential.helper',profile.matchUrl],{allow:[1]});
+      if (!configured) prefix.push('-c','credential.helper=manager');
+      // Azure may conceal private repositories behind a 404 without a
+      // challenge. Ask Git to consult its helper on the initial TLS request.
+      if (profile.name==='Azure DevOps') prefix.push('-c','http.proactiveAuth=auto');
+    }
+    if (profile.protocol==='http') prefix.push('-c','credential.helper=','-c','http.extraHeader=');
+    if (phase==='clone') {
+      env.GIT_ALLOW_PROTOCOL=profile.protocol;
+      env.GIT_CEILING_DIRECTORIES=dirname(root);
+      prefix.push('-c','protocol.ext.allow=never','-c','submodule.recurse=false');
+    }
+    try {
+      const bytes=await transfer([...prefix,...args],{cwd:import.meta.dirname,env,windowsHide:true,shell:false},profile,job,phase);
+      return decode(bytes);
+    } catch (e) { gitError(e,network); }
+  }
+  const task = run('git', [...prefix,...args], {
     cwd:import.meta.dirname, windowsHide:true, shell:false, env, timeout,
     maxBuffer:diff ? MAX_DIFF : 4 * 1024 * 1024, encoding:'buffer'
   });
@@ -85,6 +112,35 @@ async function directory(path) {
   if (!localPath(resolved) || !(await stat(resolved))?.isDirectory()) fail(400, '找不到本地仓库目录。');
   return resolved;
 }
+
+// Browsers do not expose absolute paths for directory handles. Only the
+// locally paired panel may browse, one level at a time, without running Git.
+async function folderRoots() {
+  const home=homedir();
+  if (process.platform!=='win32') return {home,drives:['/']};
+  const drives=new Set([parse(home).root]);
+  try {
+    const exe=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
+    const script='[IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -in "Fixed","Removable" -and $_.IsReady } | ForEach-Object { $_.Name }';
+    const {stdout}=await run(exe,['-NoProfile','-NonInteractive','-Command',script],{windowsHide:true,timeout:3000});
+    for (const drive of lines(stdout)) if (/^[a-z]:\\$/i.test(drive)) drives.add(drive);
+  } catch { /* Home, its drive and the path field remain available. */ }
+  return {home,drives:[...drives].filter(localPath)};
+}
+async function folders(body) {
+  const path=body.path==null ? homedir() : body.path;
+  if (!localPath(path)||/^[\\/]{2}/.test(path)) fail(400,'请选择本机目录。');
+  const dir=await directory(path);
+  if (dir.split(/[\\/]/).some(p=>p.toLowerCase()==='.git')) fail(400,'请选择 Git 内部目录以外的位置。');
+  const entries=await readdir(dir,{withFileTypes:true}).catch(()=>fail(403,'无法浏览此目录，请检查访问权限。'));
+  const children=entries.filter(e=>e.isDirectory() && e.name.toLowerCase()!=='.git' &&
+      !e.name.startsWith('.foxhub-clone-') && !/[\x00-\x1f\x7f]/.test(e.name))
+    .map(e=>e.name).sort(new Intl.Collator('zh-CN',{numeric:true}).compare);
+  const repo=entries.some(e=>e.name==='.git'&&(e.isDirectory()||e.isFile()));
+  const parent=dirname(dir);
+  return {path:dir,parent:dir===parent?null:parent,root:parse(dir).root,repo,children,
+    ...(body.roots===true?await folderRoots():{})};
+}
 async function repository(path) {
   const root = await directory(path);
   const marker = await stat(join(root, '.git'));
@@ -92,6 +148,54 @@ async function repository(path) {
   const [top, gitDir] = lines(await git(root, ['rev-parse','--show-toplevel','--absolute-git-dir']));
   if (!top || !gitDir || relative(root, await directory(top))) fail(400, '请选择 Git 工作区的根目录。');
   return { root, gitDir:await directory(gitDir) };
+}
+
+// The requested destination never doubles as a scratch directory. Publish only
+// a complete, verified worktree and never clean up a path provided by the user.
+async function cloneRepository(body,job,check,bind,busy) {
+  const source=cloneSource(body.url),profile=remoteProfile(source);
+  const parent=await directory(body.parent);
+  const name=body.name;
+  if (typeof name!=='string'||!name||name.length>180||name!==name.trim()||
+      /[<>:"/\\|?*\x00-\x1f\x7f]|\.$/.test(name)||/^(?:\.git|con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name))
+    fail(400,'请填写单层的新文件夹名称，不能包含路径或系统保留名。');
+  if (parent.split(/[\\/]/).some(p=>p.toLowerCase()==='.git')) fail(400,'不能克隆到 Git 的内部目录。');
+  const target=join(parent,name);
+  const key='clone:'+(process.platform==='win32'?target.toLowerCase():target);
+  if (busy.has(key)) fail(409,'此目录正在克隆，请等待完成。');
+  busy.add(key);
+  let temp;
+  try {
+    if (await stat(target)) fail(409,'目标文件夹已存在，请换一个新名称或关联现有仓库。');
+    if (profile.protocol==='file') {
+      if (!(await stat(source))?.isDirectory()) fail(400,'找不到本地源仓库。');
+      await git(source,['rev-parse','--git-dir']);
+    }
+    check();
+    temp=await mkdtemp(join(parent,'.foxhub-clone-'));
+    await git(temp,['clone','--no-local','--no-recurse-submodules','--progress','--',source,'.'],
+      {network:{job,profile,phase:'clone'}});
+    job.info={text:'正在检查工作区…',cancel:true};
+    await repository(temp);
+    if (await stat(target)) fail(409,'目标文件夹已出现，已停止克隆，没有覆盖该目录。');
+    check();
+    job.info={text:'正在关联本群…',cancel:false};
+    await rename(temp,target);
+    temp=null;
+    const repo=await repository(target);
+    check();
+    return bind(repo);
+  } catch (e) {
+    if (e.status) throw e;
+    if (e.code==='EEXIST'||e.code==='ENOTEMPTY') fail(409,'目标文件夹已存在，请换一个新名称。');
+    fail(422,'无法创建克隆目录，请检查本地路径、可用空间和写入权限。');
+  } finally {
+    try {
+      if (temp&&dirname(temp)===parent&&basename(temp).startsWith('.foxhub-clone-'))
+        await rm(temp,{recursive:true,force:true,maxRetries:5,retryDelay:200});
+    } catch { fail(409,'临时克隆目录被占用，请检查目标父目录中的 .foxhub-clone- 文件夹。'); }
+    finally { busy.delete(key); }
+  }
 }
 function pathOK(path) {
   return path && !isAbsolute(path) && !path.split('/').some(part => !part || part === '.' || part === '..' || /^\.git$/i.test(part)) &&
@@ -208,7 +312,7 @@ async function pushTarget(repo, state) {
   if (urls.length !== 1 || fetch.length !== 1 || urls[0] !== fetch[0] || mirror.trim() === 'true')
     fail(409, '镜像、多地址或读写地址不同的远端请在本机推送。');
   const destination = urls[0].split(/[?#]/)[0].replace(/(\/\/)[^/]*@/,'$1').replace(/^[^/@:]+@/,'');
-  return {remote,target,tracking,destination,identity:hash([root,state.branch,remote,target,urls[0]])};
+  return {remote,target,tracking,destination,identity:hash([root,state.branch,remote,target,urls[0]]),profile:remoteProfile(urls[0])};
 }
 
 async function pushAvailability(repo, state) {
@@ -227,12 +331,12 @@ async function pushAvailability(repo, state) {
   }
 }
 
-async function pushPlan(repo, state, withCommit=false, expectedIdentity) {
+async function pushPlan(repo, state, withCommit=false, expectedIdentity,job) {
   if (state.blocked || (!state.head && !withCommit)) fail(409, state.blocked || '请先创建一次提交。');
   const {root} = repo;
-  const {remote,target,destination,identity} = await pushTarget(repo,state);
+  const {remote,target,destination,identity,profile} = await pushTarget(repo,state);
   if (expectedIdentity && expectedIdentity!==identity) stale();
-  const result = await git(root,['ls-remote','--refs','--heads','--',remote,target],network);
+  const result = await git(root,['ls-remote','--refs','--heads','--',remote,target],{network:{job,profile,phase:'check'}});
   const base = lines(result).map(s => s.split('\t')).find(row => row[1] === target)?.[0] || null;
   if (base && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base)) fail(409, '远端返回了无效的版本号。');
   if (base) {
@@ -247,13 +351,15 @@ async function pushPlan(repo, state, withCommit=false, expectedIdentity) {
     token:hash([identity,state.head,base]), identity };
 }
 
-async function pushReviewed(repo, plan, check) {
+async function pushReviewed(repo, plan, check, job) {
   const latest = await status(repo);
-  if (latest.head !== plan.head || latest.branch !== plan.branch || latest.blocked ||
-      (await pushTarget(repo,latest)).identity !== plan.identity) stale();
+  if (latest.head !== plan.head || latest.branch !== plan.branch || latest.blocked) stale();
+  const {identity,profile}=await pushTarget(repo,latest);
+  if (identity!==plan.identity) stale();
   check();
   // Pin the reviewed object. Never inherit push.default, push refspecs or automatic tags.
-  await git(repo.root,['push','--porcelain','--no-follow-tags','--recurse-submodules=no','--',plan.remote,plan.head+':'+plan.target],network);
+  await git(repo.root,['push','--porcelain','--progress','--no-follow-tags','--recurse-submodules=no','--',plan.remote,plan.head+':'+plan.target],
+    {network:{job,profile,phase:'push'}});
   return { pushed:plan.head,remote:plan.remote,target:plan.target };
 }
 
@@ -462,7 +568,8 @@ export function registerGitPanel({ db, route, requireGroup, stateDir }) {
   const get = db.prepare('SELECT id,root,git_dir FROM panel_git_repos WHERE group_id=? AND id=?');
   const drafts = commitDrafts(db);
   const busy = new Set();
-  route('POST', /^\/panel-git\/(list|add|remove|status|drafts|diff|stage|unstage|ignore|review|commit|commit-push|history|files|preview|push)$/, async (_role,m,_q,body,_raw,req,res) => {
+  const jobs = networkJobs();
+  route('POST', /^\/panel-git\/(list|folders|add|clone|progress|cancel|remove|status|drafts|diff|stage|unstage|ignore|review|commit|commit-push|history|files|preview|push)$/, async (_role,m,_q,body,_raw,req,res) => {
     const port = req.socket.localPort;
     const origin = 'http://'+req.headers.host;
     if (req.headers.authorization !== undefined || !['localhost:'+port,'127.0.0.1:'+port].includes(req.headers.host) ||
@@ -477,19 +584,32 @@ export function registerGitPanel({ db, route, requireGroup, stateDir }) {
       fail(401,'请使用本机数据目录中的 git-panel.key 配对。');
     }
     if (typeof id !== 'string') fail(400, '请选择当前群聊。');
+    let job;
     const check = () => {
+      job?.check();
       if (requireGroup(id).revision !== body.revision) fail(409,'群成员已变更，请关闭面板重新打开。');
     };
     check();
+    if (op==='progress'||op==='cancel') return jobs.inspect(body,op==='cancel');
     if (op === 'list') return { repos:list.all(id) };
-    if (op === 'add') {
-      const repo = await repository(body.root);
+    if (op==='folders') {
+      const result=await folders(body);
+      check();
+      return result;
+    }
+    const bind=repo=>{
       check();
       const existing = list.all(id).find(entry => !relative(entry.root,repo.root));
       if (existing) return { repo:existing };
       const key = randomUUID();
       db.prepare('INSERT INTO panel_git_repos(id,group_id,root,git_dir) VALUES(?,?,?,?)').run(key,id,repo.root,repo.gitDir);
       return { repo:{ id:key,root:repo.root } };
+    };
+    if (op==='add') return bind(await repository(body.root));
+    if (op==='clone') {
+      job=jobs.start(body,res);
+      try { return await cloneRepository(body,job,check,bind,busy); }
+      finally { job.close(); }
     }
     const bound = typeof body.repo_id === 'string' && get.get(id,body.repo_id);
     if (!bound) fail(404, '本群没有关联该仓库。');
@@ -500,6 +620,8 @@ export function registerGitPanel({ db, route, requireGroup, stateDir }) {
     if (write && busy.has(key)) fail(409,'该仓库正在执行 Git 操作，请稍后刷新。');
     if (write) busy.add(key);
     try {
+      if (body.request_id && (['preview','push','commit-push'].includes(op)||(op==='review'&&body.push===true)))
+        job=jobs.start(body,res);
       if (op === 'remove') {
         db.prepare('DELETE FROM panel_git_repos WHERE group_id=? AND id=?').run(id,bound.id);
         return { removed:true };
@@ -539,14 +661,17 @@ export function registerGitPanel({ db, route, requireGroup, stateDir }) {
         if (state.staged.some(f=>f.blocked)) fail(409,'暂存区含有子模块或特殊路径，请先在本机检查。');
         if (op === 'review') {
           const review = auto ? await autoCommit(repo,state,author,body,false,check) : await commitReview(repo.root,state,author);
-          if (body.push===true) review.plan = await pushPlan(repo,state,true);
+          if (body.push===true) review.plan = await pushPlan(repo,state,true,undefined,job);
+          check();
           return review;
         }
         if (!auto && body.token !== hash([repo.root,state.index,author])) stale();
         const message = typeof body.message === 'string' && body.message.trim();
         if (!message || message.length > 10000 || message.includes('\0')) fail(400, '请填写有效的提交说明。');
-        const plan = op==='commit-push' ? await pushPlan(repo,state,true) : null;
+        const plan = op==='commit-push' ? await pushPlan(repo,state,true,undefined,job) : null;
         if (plan && body.push_token !== plan.token) stale();
+        check();
+        if (job) job.info={text:'正在写入本地提交…',cancel:false};
         let tree,warning;
         if (auto) {
           ({tree,warning}=await autoCommit(repo,state,author,body,true,check));
@@ -572,20 +697,22 @@ export function registerGitPanel({ db, route, requireGroup, stateDir }) {
             if (actualTree!==tree || parents!==(state.head||'')) stale();
             const next = await status(repo);
             if (next.head!==oid || next.branch!==state.branch || next.blocked) stale();
-            const verified = await pushPlan(repo,next,false,plan.identity);
+            const verified = await pushPlan(repo,next,false,plan.identity,job);
             if (verified.base!==plan.base || verified.count!==plan.count+1) stale();
-            Object.assign(result,await pushReviewed(repo,verified,check));
+            Object.assign(result,await pushReviewed(repo,verified,check,job));
           }
         } catch (error) {
           result.warning = error.status ? error.message : '请刷新核实本地和远端状态。';
         }
         return result;
       }
-      const plan = await pushPlan(repo,state);
+      const plan = await pushPlan(repo,state,false,undefined,job);
+      check();
       if (op === 'preview') return plan;
       if (body.token !== plan.token || !plan.count) stale();
-      return await pushReviewed(repo,plan,check);
+      return await pushReviewed(repo,plan,check,job);
     } finally {
+      job?.close();
       if (write) busy.delete(key);
     }
   });

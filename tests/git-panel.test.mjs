@@ -6,6 +6,7 @@ import { existsSync, linkSync, mkdirSync, readdirSync, writeFileSync, readFileSy
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { fixture } from './fixture.mjs';
+import { cloneSource, networkProblem, remoteEnvironment, remoteProfile } from '../git-remote.mjs';
 
 test('Git filters count unique paths per type, preserve original indices and limit bulk actions to visible files',()=>{
   const src=readFileSync(join(import.meta.dirname,'../panel/git.js'),'utf8');
@@ -560,4 +561,129 @@ test('ignore adds an anchored literal rule to the chosen file, protects tracked 
   assert.equal(git('diff','--cached','--name-only'),'');
   linkSync(join(root,'.gitignore'),join(f.dir,'outside'));
   await ignore('nested/样例 x.txt','gitignore',409);
+});
+
+test('the local folder picker requires pairing and only returns child directories and the current Git marker',async t=>{
+  const {f,root,request,write}=await setup(t);
+  const path=join(root,'目录 [A] & B');
+  mkdirSync(path);
+  mkdirSync(join(root,'project 10'));mkdirSync(join(root,'project 2'));
+  write('readme.txt','private content');
+  await request('folders',{path:root},401,{cookie:''});
+  await request('folders',{path:root},403,{origin:'https://example.invalid'});
+  await request('folders',{path:root},403,{authorization:'Bearer '+f.tokens.codex});
+  await request('folders',{path:root,revision:333},409);
+  for (const bad of ['.',[],'\\\\server\\share',join(root,'.git'),join(root,'readme.txt'),join(root,'gone')])
+    await request('folders',{path:bad},400);
+  const current=await request('folders',{path:root,roots:true});
+  assert.equal(current.path,root);
+  assert.equal(current.parent,f.dir);
+  assert.ok(current.drives.length);
+  assert.ok(current.home);
+  assert.deepEqual(current.children.slice().sort(),['project 10','project 2','目录 [A] & B']);
+  assert.ok(current.children.indexOf('project 2')<current.children.indexOf('project 10'));
+  assert.equal(current.repo,true);
+  const child=await request('folders',{path});
+  assert.equal(child.path,path);
+  assert.equal(child.parent,root);
+  assert.deepEqual(child.children,[]);
+  assert.equal(child.repo,false);
+  assert.equal(child.drives,undefined);
+  assert.deepEqual((await request('list')).repos,[]);
+});
+
+test('remote auth modes are scoped to the intended HTTPS provider and interactive requests only',()=>{
+  for (const [host,key,mode] of [
+    ['github.com','GCM_GITHUB_AUTHMODES','browser'],['gitlab.com','GCM_GITLAB_AUTHMODES','browser'],
+    ['bitbucket.org','GCM_BITBUCKET_AUTHMODES','oauth'],['dev.azure.com','GCM_MSAUTH_FLOW','system'],
+    ['org.visualstudio.com','GCM_MSAUTH_FLOW','system'],['gitee.com','GCM_PROVIDER','generic'],
+    ['gitcode.com','GCM_PROVIDER','generic']
+  ]) {
+    const source=cloneSource('https://'+host+'/org/repo.git');
+    const profile=remoteProfile(source);
+    const env={GCM_INTERACTIVE:'Never'};
+    remoteEnvironment(env,profile,false);
+    assert.equal(env.GCM_AUTODETECT_TIMEOUT,'0');
+    assert.equal(env.GCM_INTERACTIVE,'Never');
+    assert.equal(env[key],key==='GCM_PROVIDER'?'generic':undefined);
+    remoteEnvironment(env,profile,true);
+    assert.equal(env.GCM_INTERACTIVE,'auto');
+    assert.equal(env[key],mode);
+    if(key==='GCM_MSAUTH_FLOW')assert.equal(env.GCM_AZREPOS_CREDENTIALTYPE,'oauth');
+  }
+  assert.equal(cloneSource('https://org@dev.azure.com/org/project/_git/name'),'https://dev.azure.com/org/project/_git/name');
+  assert.equal(remoteProfile('https://github.com.example.invalid/x/y').key,undefined);
+  const custom={};
+  remoteEnvironment(custom,remoteProfile('https://git.example.invalid/mine'),true);
+  assert.equal(custom.GCM_PROVIDER,undefined);
+  assert.equal(custom.GCM_AUTODETECT_TIMEOUT,'0');
+  assert.equal(remoteProfile('https://user:private@host.invalid/a?token=secret').matchUrl,'https://host.invalid/a');
+  assert.match(networkProblem('Browser authentication requires a desktop session',remoteProfile('https://github.com/a/b')),/登录窗口/);
+  assert.match(networkProblem('User cancelled dialog.',remoteProfile('https://github.com/a/b')),/已取消/);
+  const env={};
+  remoteEnvironment(env,remoteProfile(cloneSource('git@github.com:org/repo.git')),true);
+  assert.match(env.GIT_SSH_COMMAND,/StrictHostKeyChecking=yes/);
+  assert.equal(env.GCM_INTERACTIVE,undefined);
+  const ssh=remoteProfile(cloneSource('ssh://git@gitlab.example:2222/x/y'));
+  assert.match(networkProblem('Host key verification failed',ssh),/指纹/);
+  assert.match(networkProblem('permission denied (publickey)',ssh),/ssh-agent/);
+  assert.match(networkProblem('Authentication failed',remoteProfile('https://gitee.com/a/b')),/令牌/);
+  for (const unsafe of ['https://user:secret@example.invalid/a','https://secret@example.invalid/a',
+    'https://github.com/x/y?access_token=secret','ssh://git:pw@host/x','ext::bad','file:///tmp/repo',
+    '-u','--upload-pack=test','git@-option:repo','https://h/a\rb','git://host/repo']) {
+    assert.throws(()=>cloneSource(unsafe),e=>e.status===400&&!e.message.includes('secret'));
+  }
+});
+
+test('clone publishes and links only the new worktree, excludes other groups and never overwrites a directory',async t=>{
+  const {f,root,git,write,request}=await setup(t);
+  write('a.txt','source\n');git('add','a.txt');git('commit','-m','sample');
+  const clone={url:root,parent:f.dir,name:'copy 中文',request_id:crypto.randomUUID()};
+  await request('clone',clone,401,{cookie:''});
+  await request('clone',clone,403,{authorization:'Bearer '+f.tokens.codex});
+  await request('clone',{...clone,revision:99},409);
+  for (const name of ['..','x/y','.git','con','x\\y','a.']) await request('clone',{...clone,name},400);
+  await request('clone',{...clone,url:'https://user:secret@example.invalid/x'},400);
+  const {repo}=await request('clone',clone);
+  assert.equal(repo.root,join(f.dir,clone.name));
+  assert.equal(readFileSync(join(repo.root,'a.txt'),'utf8').replace(/\r\n/g,'\n'),'source\n');
+  assert.equal(run(repo.root,'status','--porcelain'),'');
+  assert.equal(run(repo.root,'rev-parse','HEAD'),git('rev-parse','HEAD'));
+  assert.deepEqual((await request('list')).repos,[repo]);
+  const gid=await f.create('Unrelated',{omit:['codex','zcode']});
+  assert.deepEqual((await request('list',{group_id:gid})).repos,[]);
+  writeFileSync(join(repo.root,'a.txt'),'user changes');
+  await request('clone',clone,409);
+  assert.equal(readFileSync(join(repo.root,'a.txt'),'utf8'),'user changes');
+  assert.equal((await request('status',{repo_id:repo.id})).working.length,1);
+  assert.ok(!readdirSync(f.dir).some(s=>s.startsWith('.foxhub-clone-')));
+});
+
+test('clone handles authentication failures and cancellation without storing secrets, partial files or group links',async t=>{
+  const {f,request}=await setup(t);
+  const {createServer}=await import('node:http');
+  let hanging,started;
+  const waiting=new Promise(resolve=>started=resolve);
+  const server=createServer((req,res)=>{
+    if(hanging){started();return;}
+    res.writeHead(401,{'WWW-Authenticate':'Basic realm="dummy"'});res.end('raw server detail');
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const clone={url:'http://127.0.0.1:'+server.address().port+'/demo.git',parent:f.dir,name:'download',request_id:crypto.randomUUID()};
+  const denied=await request('clone',clone,502);
+  assert.match(denied.error,/HTTPS/);
+  assert.doesNotMatch(denied.error,/127\.0\.0\.1|raw server detail/);
+  hanging=true;
+  const pending=request('clone',clone,409);
+  await waiting;
+  const {request_id}=clone;
+  assert.equal((await request('progress',{request_id})).cancel,true);
+  await request('clone',{...clone,request_id:crypto.randomUUID()},409);
+  await request('cancel',{request_id});
+  assert.match((await pending).error,/取消/);
+  assert.equal((await request('progress',{request_id})).done,true);
+  assert.deepEqual((await request('list')).repos,[]);
+  assert.ok(!existsSync(join(f.dir,'download')));
+  assert.ok(!readdirSync(f.dir).some(s=>s.startsWith('.foxhub-clone-')));
 });
