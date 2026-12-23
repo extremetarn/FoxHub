@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
+import { runPanel } from './panel-vm.mjs';
 
 const source=readFileSync(new URL('../panel/app.js',import.meta.url),'utf8');
 // The group list's selection and archive logic, from its state up to the handlers that drive it.
@@ -35,7 +35,7 @@ function list(rows,{fail='',accept=true,sending=[],drafts:saved={},open=null,gat
   api:async(path,body)=>{calls.push([path,body]);if(gate)await gate;if(fail&&path.includes(fail))throw Error('群成员已变更，请刷新后再归档');archived.add(path.split('/')[3]);return {};},
   confirm:text=>{confirmed.push(text);return accept;},CSS:{escape:String},setTimeout:()=>0,clearTimeout(){}
  };
- const ui=runInNewContext(listCode,hub);
+ const ui=runPanel(listCode,hub);
  return Object.assign(ui,{$,calls,confirmed,moves,groups,drafts,keys,doc,refreshes:()=>refreshes,opened:()=>hub.selectedGroupId});
 }
 const toggle=(p,id,checked=true)=>p.$('groups').onchange({target:{closest:sel=>sel==='.grp input'?{checked,closest:()=>({dataset:{id}})}:null}});

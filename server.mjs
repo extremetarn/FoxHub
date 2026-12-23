@@ -21,7 +21,13 @@ const EXT_RETRYABLE = `(d.error LIKE 'DEFER:%' OR d.error LIKE '%runtime is not 
 const ATTEMPT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const DELIVERY_COLS = 'role,state,provider_delivery_id,transport,error,retry_at,rej_attempts,first_rejected_at';
 
-const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
+const PANEL_ASSETS = {
+  'i18n.js':'text/javascript; charset=utf-8','app.js':'text/javascript; charset=utf-8','git.js':'text/javascript; charset=utf-8',
+  'git.css':'text/css','style.css':'text/css','mark.png':'image/png','valley.svg':'image/svg+xml',
+  'fr.json':'application/json; charset=utf-8','ja.json':'application/json; charset=utf-8',
+  'it.json':'application/json; charset=utf-8','ru.json':'application/json; charset=utf-8'
+};
+const fail = (status, message, panelCode) => { throw Object.assign(new Error(message), { status, panelCode }); };
 mkdirSync(STATE, { recursive: true, mode: 0o700 });
 mkdirSync(resolve(STATE, 'files'), { recursive: true });
 const connectionFile = resolve(STATE, 'connection.json');
@@ -545,7 +551,7 @@ function sendGroup(role, m, q, body) {
       return { delivery: 'stored', replayed: true, message: messageView(prev), deliveries: [] };
     }
   }
-  if(body.revision!==undefined&&body.revision!==group.revision) fail(409,'群成员已变更，请重新确认收件人');
+  if(body.revision!==undefined&&body.revision!==group.revision) fail(409,'群成员已变更，请重新确认收件人','group_members_changed');
   const plan=cards.plan(group,mentions);
   let messageSeq;
   db.exec('BEGIN IMMEDIATE');
@@ -1254,10 +1260,15 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200,{'content-type':img.mime,'cache-control':'private, max-age=86400, immutable','x-content-type-options':'nosniff'});
       return res.end(img.bytes);
     }
-    if(req.method==='GET' && /^\/panel-(app\.js|style\.css|git\.js|git\.css|mark\.png|valley\.svg)$/.test(path)){
+    if(req.method==='GET' && path.startsWith('/panel-') && Object.hasOwn(PANEL_ASSETS,path.slice(7))){
       const name=path.slice(7);
-      res.writeHead(200,{'content-type':{'app.js':'text/javascript; charset=utf-8','git.js':'text/javascript; charset=utf-8','git.css':'text/css','style.css':'text/css','mark.png':'image/png','valley.svg':'image/svg+xml'}[name],'cache-control':'no-cache'});
-      return createReadStream(resolve(ROOT,'panel',name)).pipe(res);
+      res.setHeader('content-type',PANEL_ASSETS[name]);
+      res.setHeader('cache-control','no-cache');
+      return createReadStream(resolve(ROOT,'panel',name)).on('error',err=>{
+        if(res.headersSent)return res.destroy();
+        res.writeHead(err.code==='ENOENT'?404:500);
+        res.end();
+      }).pipe(res);
     }
     const rawRoutes = req.method === 'POST' && (url.pathname === '/v1/files' || url.pathname === '/panel-upload' || url.pathname === '/panel-upload-image');
     let raw = null;
@@ -1292,7 +1303,7 @@ const server = http.createServer(async (req, res) => {
     fail(404, 'Not found');
   } catch (error) {
     if (!error.status) { try { appendFileSync(resolve(STATE, 'http.log'), `${now()} ERROR ${req.method} ${req.url.split('?')[0]}: ${String(error.stack || error.message).slice(0, 500)}\n`); } catch { /* log best-effort */ } }
-    if (!res.destroyed) { res.writeHead(error.status || 500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: error.status ? error.message : 'Internal foxhub error' })); }
+    if (!res.destroyed) { res.writeHead(error.status || 500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: error.status ? error.message : 'Internal foxhub error', code: error.panelCode })); }
   } finally {
     try {
       appendFileSync(resolve(STATE, 'http.log'), `${now()} ${req.method} ${req.url.split('?')[0]} -> ${res.statusCode} ${Date.now() - startedAt}ms ${res.statusCode >= 400 ? String((res.statusMessage || '')) : ''}\n`);

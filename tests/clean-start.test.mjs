@@ -47,9 +47,10 @@ test('empty state, local assets, profile and inbox survive a restart',async()=>{
     assert.equal((await fetch(hub.url+'/v1/agent/me')).status,401);
     assert.equal((await fetch(hub.url+'/panel-home',{headers:{origin:'https://example.invalid'}})).status,403);
     assert.equal((await fetch(hub.url+'/license').then(r=>r.text())).replace(/\r\n/g,'\n'),readFileSync(join(root,'LICENSE'),'utf8').replace(/\r\n/g,'\n'));
-    for(const asset of ['panel','panel-mark.png','panel-style.css','panel-app.js','panel-valley.svg']){
+    for(const asset of ['panel','panel-mark.png','panel-style.css','panel-i18n.js','panel-fr.json','panel-ja.json','panel-it.json','panel-ru.json','panel-app.js','panel-valley.svg']){
       const res=await fetch(hub.url+'/'+asset);
       assert.equal(res.status,200);
+      if(asset.endsWith('.json'))assert.match(res.headers.get('content-type'),/^application\/json/);
       assert((await res.arrayBuffer()).byteLength>0);
     }
     const {token,card}=await hub.request('/panel-card',{

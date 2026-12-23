@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" href="/panel-mark.png"><title>FoxHub · 群聊</title><link rel="stylesheet" href="/panel-style.css"><script defer src="/panel-app.js"></script>
+<link rel="icon" href="/panel-mark.png"><title>FoxHub</title><link rel="stylesheet" href="/panel-style.css"><script defer src="/panel-i18n.js"></script><script defer blocking="render" src="/panel-app.js"></script>
 <link rel="stylesheet" href="/panel-git.css"><script defer src="/panel-git.js"></script></head>
 <body>
 <aside id="sidebar">
@@ -8,7 +8,7 @@
  <div class="search"><i data-icon="search"></i><input id="search" type="search" placeholder="搜索群聊" aria-label="搜索群聊"></div>
  <div class="caption">
   <span id="listTitle">群聊 <small id="total"></small></span>
-  <span id="pickTitle" hidden>已选 <b id="pickCount">0</b> 个</span>
+  <span id="pickTitle" hidden>已选 <b id="pickCount">0</b><span id="pickUnit"> 个</span></span>
   <span class="grow"></span>
   <button id="pickToggle" class="mini" hidden>批量归档</button>
   <span id="pickTools" hidden>
@@ -20,7 +20,7 @@
  <div id="groups"></div>
  <button id="cards" class="nav"><i data-icon="card"></i>身份卡 <small id="cardCount"></small></button>
  <div class="legal"><a href="/license" target="_blank" rel="noopener">AGPL-3.0-only</a><a id="sourceLink" hidden target="_blank" rel="noopener noreferrer">源代码</a></div>
- <footer><button id="myself"></button><button id="appearance" class="icon" data-icon="palette" title="聊天外观"></button></footer>
+ <footer><button id="myself"></button><button id="language" class="icon" data-icon="globe" title="界面语言" aria-haspopup="dialog" aria-controls="languageDialog"></button><button id="appearance" class="icon" data-icon="palette" title="聊天外观"></button></footer>
 </aside>
 <main>
  <div id="scene"></div>
@@ -101,7 +101,7 @@
      <button id="gitBack">‹ 文件</button><span class="grow" id="gitPath"></span>
      <span id="gitStats"></span>
      <div id="gitNav"><button id="gitPrev" title="上一处改动" aria-label="上一处改动">↑</button><button id="gitNext" title="下一处改动" aria-label="下一处改动">↓</button></div>
-     <div class="gitModes"><button id="gitUnified" aria-pressed="true">合并</button><button id="gitSplit" aria-pressed="false">并排</button></div>
+     <div class="gitModes"><button id="gitUnified" aria-pressed="true">合并视图</button><button id="gitSplit" aria-pressed="false">并排</button></div>
     </div>
     <div id="gitCode" tabindex="0" aria-label="文件差异"></div>
    </div>
@@ -125,6 +125,21 @@
  <div id="gitFolders" aria-label="文件夹列表"></div>
  <div id="gitPicked" role="status"></div>
  <div class="btns"><button id="gitPickerCancel">取消</button><button id="gitChoose" class="primary" disabled>选择此目录</button></div>
+</dialog>
+<dialog id="languageDialog" aria-labelledby="languageTitle" aria-describedby="languageNote">
+ <div class="line"><i data-icon="globe"></i><h2 id="languageTitle" class="grow">界面语言</h2><button class="icon" id="languageClose" data-icon="x" title="关闭"></button></div>
+ <div id="languageOptions">
+  <button data-locale="system"><span>跟随系统</span><small id="systemLanguage"></small><i data-icon="check"></i></button>
+  <button data-locale="zh-CN" lang="zh-CN">简体中文<i data-icon="check"></i></button>
+  <button data-locale="en" lang="en">English<i data-icon="check"></i></button>
+  <button data-locale="fr" lang="fr">Français<i data-icon="check"></i></button>
+  <button data-locale="ja" lang="ja">日本語<i data-icon="check"></i></button>
+  <button data-locale="it" lang="it">Italiano<i data-icon="check"></i></button>
+  <button data-locale="ru" lang="ru">Русский<i data-icon="check"></i></button>
+ </div>
+ <p class="note" id="languageNote">更改立即生效，仅影响本机界面。聊天内容保持原样。</p>
+ <p class="status" role="alert" id="languageError" lang="en" hidden>Couldn’t load this language. Using English for now. Select the language again to retry.</p>
+ <p class="status" role="status" id="languageStatus" hidden>无法保存偏好，本次选择仅在当前页面生效。</p>
 </dialog>
 <dialog id="lightbox" aria-labelledby="photoName">
  <img id="largePhoto" alt="">

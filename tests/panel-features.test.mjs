@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { readFileSync,writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { runInNewContext } from 'node:vm';
+import { runPanel } from './panel-vm.mjs';
 import { fixture } from './fixture.mjs';
 
 const omit=['codex','zcode'];
@@ -18,7 +18,7 @@ const auth=token=>({authorization:'Bearer '+token});
 
 test('Codex receipts distinguish waiting for a writer from waiting for an idle thread',()=>{
   const source=readFileSync(join(import.meta.dirname,'../panel/app.js'),'utf8');
-  const render=runInNewContext(source.slice(source.indexOf('const states='),source.indexOf('function routeLabel(m){'))+'\nreceipts',
+  const render=runPanel(source.slice(source.indexOf('const states='),source.indexOf('function routeLabel(m){'))+'\nreceipts',
     {esc:String,icon:()=>'',nameOf:id=>id,extension:true});
   const receipt=error=>render({sender:'owner',deliveries:[{role:'codex',state:'deferred',error}]});
   for(const writer of ['an active','a live local'])

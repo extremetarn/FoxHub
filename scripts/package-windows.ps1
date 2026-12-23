@@ -80,7 +80,8 @@ $files = @(
     'colleague-memory.mjs','private-markdown.mjs','colleague-tools.mjs','read-rule.mjs',
     'codex-unread-hook.mjs','codex-hooks.mjs',
     'git-panel.mjs','git-remote.mjs','git-sync.mjs','panel/git.js','panel/git.css',
-    'panel/index.html','panel/app.js','panel/style.css','panel/mark.png','panel/valley.svg',
+    'panel/index.html','panel/i18n.js','panel/fr.json','panel/ja.json','panel/it.json','panel/ru.json',
+    'panel/app.js','panel/style.css','panel/mark.png','panel/valley.svg',
     'examples/demo.mjs','examples/echo.mjs','examples/project-host.mjs','examples/agent-plugin.mjs',
     'docs/agents.md','adapters/CONTRACT.md'
 )

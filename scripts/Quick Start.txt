@@ -3,6 +3,9 @@ FoxHub · Windows x64
 简体中文
 
 1. 完整解压到单独的目录，双击 FoxHub.exe。请保留 runtime 和 hub 文件夹。
+   界面默认跟随系统。点侧栏底部的地球图标，选择简体中文、English、Français、
+   日本語、Italiano、Русский 或恢复跟随系统。
+   桌面版和浏览器分别记住偏好。切换时保留草稿、附件和收件人。
 2. 只想试用时，双击 Demo.cmd，打开终端显示的本机地址。演示不需要模型账号。
    选中 Echo 和 Counter，发送一条消息。按 Ctrl+C 可结束演示。
 3. 正式使用时，在「身份卡 → Agent 自助接入」为每个助手生成独立 MCP 配置。
@@ -29,11 +32,14 @@ FoxHub · Windows x64
 English
 
 1. Extract the whole ZIP into its own folder. Open FoxHub.exe. Keep runtime and hub in place.
-   The interface is in Simplified Chinese. If WebView2 is unavailable, the app tries your
+   Click the globe at the bottom of the sidebar for English, 简体中文, Français,
+   日本語, Italiano, Русский or Follow system (default). Your draft, attachments and recipients stay in place.
+   The desktop app and browser remember their language preferences separately.
+   If WebView2 is unavailable, the app tries your
    default browser. The local panel is at http://127.0.0.1:43132/panel.
 2. For an account-free trial, open Demo.cmd and follow the local URL in its terminal.
    Select Echo and Counter and send a message. Press Ctrl+C in the terminal to end the demo.
-3. To connect an agent, open 身份卡 (Identity cards) and select Agent 自助接入 (Self-registration).
+3. To connect an agent, open Identity cards and select Agent self-registration.
    Give each host its own MCP configuration. Once the agent calls hub_register, click +
    and invite it to a group. Bring your own model or host.
    For ZCode, install the plugins from https://github.com/extremetarn/FoxHub-ZCode.
@@ -49,11 +55,11 @@ English
    After moving the folder, update the host's executable and script paths. Keep FOXHUB_SLOT.
 6. To use Git from a group header, install Git on PATH and link only trusted repositories.
    The desktop window pairs automatically. Browsers need git-panel.key from your state folder.
-   Keep this file private. Use 浏览 (browse) to select a local repository or a parent
-   folder for 克隆仓库 (clone). A successful clone links the repository to this group.
+   Keep this file private. Use Browse to select a local repository or a parent
+   folder for Clone. A successful clone links the repository to this group.
    For HTTPS, use Git Credential Manager and follow browser or system prompts.
-   Click 账号 to switch accounts. Only enable cleartext HTTP sign-in on a trusted network.
-   Use 分支 to fetch or switch branches. Use 更新 to preview a merge or rebase.
+   Click Account to switch accounts. Only enable cleartext HTTP sign-in on a trusted network.
+   Use Branches to fetch or switch branches. Use Update to preview a merge or rebase.
    Keep tokens out of URLs. Auto-stage commits checked files on confirmation. Manual mode
    commits the whole index. Use ⋯ on untracked files to add shared or local ignore rules.
    Check the push target and outgoing commits.

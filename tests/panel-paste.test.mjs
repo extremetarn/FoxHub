@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
+import { runPanel } from './panel-vm.mjs';
 
 const src=readFileSync(new URL('../panel/app.js',import.meta.url),'utf8');
 const code=src.slice(src.indexOf('const isImage='),src.indexOf('const accessNames='));
@@ -20,7 +20,7 @@ function composer(){
     renderComposer:()=>ui.renderUploads(d.files),imagePreviewLimit:0,
     fetch:async(url,opt)=>{calls.push({url,body:opt.body});return {ok:true,json:()=>({file:{id:'f'+calls.length}})};},
     api:async(url,body)=>{sent.push(JSON.parse(JSON.stringify(body)));if(ui.fail)throw Error('offline');}};
-  ui.renderUploads=runInNewContext(code+'\nrenderUploads',ui);
+  ui.renderUploads=runPanel(code+'\nrenderUploads',ui);
   function paste(clipboardData){
     let consumed=false;
     $('input').onpaste({clipboardData,preventDefault(){consumed=true;}});

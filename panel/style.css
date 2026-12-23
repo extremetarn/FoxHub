@@ -277,3 +277,27 @@ html.still *,html.still *::before{animation:none!important;transition:none!impor
 #photoDownload:hover,#closePhoto:hover{background:#ffffff21}
 @media(max-width:490px){.groupMeta{gap:4px}#listenSummary{font-size:10px;gap:3px}#groupbar .icon{width:30px}#groupbar{gap:2px}#lightbox{padding:12px}}
 @media(max-width:380px){.desktop #groupbar{padding-right:4px}.desktop #gbInfo{display:none}}
+
+/* The language menu remains reachable from the drawer and the desktop sidebar. */
+footer{gap:4px}
+#myself{margin-right:auto;justify-content:flex-start}
+#languageDialog{max-height:92dvh;overflow:auto;border:1px solid var(--line);color:inherit;border-radius:20px;padding:20px 22px;width:min(370px,92vw);box-shadow:0 16px 68px #29204b38}
+#languageDialog::backdrop{background:#24213952;backdrop-filter:blur(5px)}
+#languageDialog .line>i{color:var(--ac)}
+#languageOptions{display:grid;gap:6px;margin:14px 0}
+#languageOptions button{justify-content:flex-start;padding:11px 14px;border:1px solid var(--line);font-size:15px}
+#languageOptions small{overflow-wrap:anywhere}
+#languageOptions i{margin-left:auto;visibility:hidden}
+#languageOptions [aria-pressed=true]{color:#563aba;background:var(--soft);border-color:#cabffa;font-weight:600}
+#languageOptions [aria-pressed=true] i{visibility:visible}
+#languageError,#languageStatus{font-size:13px;margin-top:10px}
+@media(max-height:580px){
+ #languageDialog{padding-block:12px}
+ #languageOptions{gap:4px;margin-block:8px}
+ #languageOptions button{padding-block:7px}
+}
+html:not(:lang(zh)) .btns{flex-wrap:wrap}
+html:not(:lang(zh)) #pickTools{flex-wrap:wrap;max-width:100%;gap:0}
+html:not(:lang(zh)) #pickTools .mini{padding:4px 5px;font-size:12px}
+html:not(:lang(zh)) .member button{padding:7px 9px}
+html:not(:lang(zh)) #sheet label,html:not(:lang(zh)) #sheet small{overflow-wrap:anywhere}

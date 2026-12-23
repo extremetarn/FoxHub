@@ -3,6 +3,7 @@
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths={
+ globe:'M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0M3 12h18M12 3c-5 4-5 14 0 18 5-4 5-14 0-18',
  branch:'M6 3v12m0 6a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm12-12a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm0 0c0 6-6 9-9 9',
  refresh:'M20 11a8 8 0 1 0-2 6M20 4v7h-7',upload:'M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5',
  archive:'M3 4h18v5H3zM5 9v11h14V9M10 13h4',
@@ -21,15 +22,15 @@ for(const el of document.querySelectorAll('[data-icon]')){el.innerHTML=icon(el.d
 async function api(path,data) {
  const res=await fetch(path,{...(data?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data)}:{}),signal:AbortSignal.timeout(12000)});
  const out=await res.json();
- if(!res.ok)throw Error(out.error||'操作失败');
+ if(!res.ok)throw Object.assign(Error(panelStatus(out.error)||tr('操作失败')),{code:out.code,reason:out.error});
  return out;
 }
 let cards=[],groups=[],selectedGroupId,appearance,connector,extension,view,wizardMode,rebindSide;
 let nodeExecutable = 'node';
 let imagePreviewLimit=0;
 const drafts=new Map(),current=()=>groups.find(g=>g.group_id===selectedGroupId);
-const card=id=>cards.find(c=>c.id===id)||{id,name:id||'访客'};
-const nameOf=id=>esc(card(id).name);
+const card=id=>cards.find(c=>c.id===id)||{id,name:id||tr('访客')};
+const nameOf=id=>esc(displayName(card(id)));
 const imageURL=hash=>hash?'/panel-image/'+hash:'/panel-valley.svg';
 function avatar(id,src){
  const c=card(id),url=src===undefined?(c.avatar?imageURL(c.avatar):null):src;
@@ -47,16 +48,21 @@ function avatar(id,src){
  <g fill="${eye}"><ellipse cx="21" cy="36" rx="3.1" ry="4.4"/><ellipse cx="43" cy="36" rx="3.1" ry="4.4"/><path d="M28 43Q32 40 36 43Q32 50 28 43"/></g>
  <path d="M27 48q3 3 5-2 2 5 5 2" fill="none" stroke="${eye}" stroke-width="1.5"/><g fill="#ffa2a2" opacity=".7"><ellipse cx="16" cy="43" rx="4" ry="2"/><ellipse cx="48" cy="43" rx="4" ry="2"/></g><g fill="white"><circle cx="20" cy="34" r="1.2"/><circle cx="42" cy="34" r="1.2"/></g></svg></span>`;
 }
-function hint(s){$('hint').textContent=s;}
+let currentHint;
+function hint(label,kind='',detail=''){
+ currentHint=()=>tr(label)+panelStatus(detail);
+ $('hint').dataset.kind=kind;
+ $('hint').textContent=currentHint();
+}
 const draft=()=>drafts.get(selectedGroupId);
 function stamp(iso,date=false){
  const d=new Date(iso);
- return date?`${d.getMonth()+1}月${d.getDate()}日`:d.toTimeString().slice(0,5);
+ return date?d.toLocaleDateString(uiLanguage.locale,{month:'short',day:'numeric'}):d.toTimeString().slice(0,5);
 }
 const today=iso=>new Date(iso).toDateString()===new Date().toDateString();
 // Archiving lives in the group list: every row carries its own command, and a picking mode archives
 // several groups after one confirmation. The selection never reaches past the current search.
-let picking=false,noteTimer;
+let picking=false,noteTimer,currentNote;
 const picked=new Set(),archiving=new Set();
 const shown=()=>{const q=$('search').value.toLowerCase().trim();return groups.filter(g=>g.name.toLowerCase().includes(q));};
 const unsent=d=>!!(d&&(d.text.trim()||d.files.length));
@@ -64,7 +70,8 @@ const ready=g=>!drafts.get(g.group_id)?.sending&&!unsent(drafts.get(g.group_id))
 function note(text,keep=false,tone='info'){
  clearTimeout(noteTimer);
  const el=$('listNote');
- el.hidden=!text;el.textContent=text;el.dataset.tone=tone;el.scrollTop=0;
+ currentNote=typeof text==='function'?text:()=>text;
+ el.hidden=!text;el.textContent=currentNote();el.dataset.tone=tone;el.scrollTop=0;
  if(text&&!keep)noteTimer=setTimeout(()=>{el.hidden=true;},6000);
 }
 function renderPick(){
@@ -76,10 +83,10 @@ function renderPick(){
  $('pickToggle').hidden=picking||!groups.length;
  $('pickTools').hidden=!picking;$('listTitle').hidden=picking;$('pickTitle').hidden=!picking;
  $('pickCount').textContent=picked.size;
- $('pickAll').textContent=free.length&&free.every(g=>picked.has(g.group_id))?'取消全选':'全选';
+ $('pickAll').textContent=free.length&&free.every(g=>picked.has(g.group_id))?tr('取消全选'):tr('全选');
  $('pickAll').disabled=pending||!free.length;
  $('pickArchive').disabled=pending||!picked.size;
- $('pickArchive').textContent=pending?'归档中…':'归档所选';
+ $('pickArchive').textContent=pending?tr('归档中…'):tr('归档所选');
  $('pickCancel').disabled=pending;
 }
 function setPicking(on){
@@ -103,10 +110,10 @@ function renderSidebar(){
  box.innerHTML=list.map(g=>{
   const tag=picking?'label':'button',on=picking?picked.has(g.group_id):g===current();
   return `<div class="grpWrap"><${tag} class="grp${on?' sel':''}${picking?' pick':''}" data-id="${esc(g.group_id)}">
- <span class="emblem">${(g.members.length?g.members:['owner']).slice(0,2).map(id=>avatar(id)).join('')}${picking?`<input type="checkbox" aria-label="选择 ${esc(g.name)}"${on?' checked':''}${archiving.size?' disabled':''}>`:''}</span>
+ <span class="emblem">${(g.members.length?g.members:['owner']).slice(0,2).map(id=>avatar(id)).join('')}${picking?`<input type="checkbox" aria-label="${tr('选择')} ${esc(g.name)}"${on?' checked':''}${archiving.size?' disabled':''}>`:''}</span>
  <div class="grow"><div class="line"><b>${esc(g.name)}</b><small>${g.last_time?stamp(g.last_time,!today(g.last_time)):''}</small></div>
- <div class="preview">${esc(g.preview||(g.members.length?'还没有消息':'点击添加成员'))}</div></div></${tag}>${picking?'':`<button class="rowArchive" data-archive="${esc(g.group_id)}" title="归档「${esc(g.name)}」" aria-label="归档「${esc(g.name)}」">${icon('archive')}</button>`}</div>`;
- }).join('')||'<p class="note">没有找到群聊</p>';
+ <div class="preview">${esc(g.preview||(g.members.length?tr('还没有消息'):tr('点击添加成员')))}</div></div></${tag}>${picking?'':`<button class="rowArchive" data-archive="${esc(g.group_id)}" title="${tr('归档「{0}」',esc(g.name))}" aria-label="${tr('归档「{0}」',esc(g.name))}">${icon('archive')}</button>`}</div>`;
+ }).join('')||`<p class="note">${tr('没有找到群聊')}</p>`;
  box.scrollTop=top;
  if(focusId)box.querySelector((active.classList.contains('rowArchive')?'[data-archive="':'[data-id="')+CSS.escape(focusId)+'"]'+(picking?' input':''))?.focus({preventScroll:true});
  renderPick();
@@ -118,20 +125,20 @@ async function archiveGroups(ids){
  if(!targets.length)return;
  const busy=[],list=[];
  for(const g of targets)(drafts.get(g.group_id)?.sending?busy:list).push(g);
- const quote=g=>'「'+g.name+'」',names=items=>items.map(quote).join('、');
- if(!list.length)return note(names(busy)+'的消息正在发送，请稍后再归档');
+ const quote=g=>tr('「{0}」',g.name),names=items=>formatList(items.map(quote));
+ if(!list.length)return note(()=>tr('{0}的消息正在发送，请稍后再归档',names(busy)));
  const lost=list.filter(g=>unsent(drafts.get(g.group_id)));
- const text='归档'+(list.length===1?quote(list[0]):'这 '+list.length+' 个群')+'并停止后续投递？历史记录会保留。'
+ const text=tr('归档{0}并停止后续投递？历史记录会保留。',list.length===1?quote(list[0]):tr('这 {0} 个群',list.length))
   +(list.length>1?'\n\n'+names(list):'')
-  +(lost.length?'\n\n'+names(lost)+'有未发送的草稿，归档后会丢失。':'')
-  +(busy.length?'\n\n'+names(busy)+'的消息正在发送，这次不会归档。':'');
+  +(lost.length?'\n\n'+tr('{0}有未发送的草稿，归档后会丢失。',names(lost)):'')
+  +(busy.length?'\n\n'+tr('{0}的消息正在发送，这次不会归档。',names(busy)):'');
  if(!confirm(text))return;
  for(const g of list)archiving.add(g.group_id);
  renderSidebar();
  const done=[],failed=[];
  for(const g of list){
   try{await api('/v1/groups/'+g.group_id+'/archive',{revision:g.revision});done.push(g);picked.delete(g.group_id);}
-  catch(e){failed.push(quote(g)+'（'+e.message+'）');}
+  catch(e){failed.push({group:g,reason:e.reason||e.message});}
  }
  for(const g of done)drafts.delete(g.group_id);
  // The open group may be gone: move to its neighbour before the next repaint so no draft is left dangling.
@@ -141,9 +148,16 @@ async function archiveGroups(ids){
   selectGroup([...order.slice(at+1),...order.slice(0,at)].find(id=>!archivedIds.has(id))??null,true);
  }
  if(picking&&!picked.size)picking=false;
- const success=done.length?'已归档'+(done.length>3?' '+done.length+' 个群':names(done))+'。':'';
- if(failed.length)note(success+'未能归档'+failed.join('、')+(picking?'，已保留勾选，可以重试。':'。')+(busy.length?names(busy)+'正在发送，未归档。':''),picking,'error');
- else note(success+(busy.length?names(busy)+'的消息正在发送，未归档'+(picking?'，已保留勾选':'')+'。':''),picking&&!!busy.length);
+ const keep=picking;
+ note(()=>{
+   const success=done.length?tr('已归档{0}。',done.length>3?tr(' {0} 个群',done.length):names(done)):'';
+   if(failed.length){
+     const errors=failed.map(({group,reason})=>tr('{0}（{1}）',quote(group),panelStatus(reason)));
+     return success+tr('未能归档{0}。',formatList(errors))+(keep?tr('已保留勾选，可以重试。'):'')+
+       (busy.length?tr('{0}正在发送，未归档。',names(busy)):'');
+   }
+   return success+(busy.length?tr('{0}的消息正在发送，未归档。',names(busy))+(keep?tr('已保留勾选。'):''):'');
+ },keep&&!!(failed.length||busy.length),failed.length?'error':'info');
  try{await refreshGroups();}
  finally{archiving.clear();renderSidebar();}
 }
@@ -168,7 +182,7 @@ $('pickAll').onclick=()=>{
  const clear=free.length&&free.every(g=>picked.has(g.group_id));
  if(clear)picked.clear();
  else for(const g of free)picked.add(g.group_id);
- note(clear||free.length===list.length?'':'有 '+(list.length-free.length)+' 个群存在未发送的草稿或正在发送，没有自动勾选；可以单独勾选。',true);
+ note(clear||free.length===list.length?'':()=>tr('有 {0} 个群存在未发送的草稿或正在发送，没有自动勾选；可以单独勾选。',list.length-free.length),true);
  renderSidebar();
 };
 $('pickArchive').onclick=()=>{void archiveGroups([...picked]);};
@@ -181,7 +195,7 @@ const waitMember=id=>listensForMessages(card(id));
 function statusAvatar(id){
  if(!waitMember(id))return avatar(id);
  const active=current()?.listening?.includes(id);
- const label=nameOf(id)+(active?' · 监听中':' · 未监听');
+ const label=nameOf(id)+(active?tr(' · 监听中'):tr(' · 未监听'));
  return `<span class="watchFace" title="${label}">${avatar(id)}<span role="img" aria-label="${label}" class="watchDot${active?' active':''}"></span></span>`;
 }
 function renderPresence(g){
@@ -190,8 +204,8 @@ function renderPresence(g){
  const el=$('listenSummary');
  el.hidden=!eligible.length;
  el.classList.toggle('active',!!names.length);
- el.textContent=names.length+'/'+eligible.length+' 监听中';
- el.title=eligible.map(id=>card(id).name+(live.has(id)?' · 监听中':' · 未监听')).join('\n');
+ el.textContent=names.length+'/'+eligible.length+tr(' 监听中');
+ el.title=eligible.map(id=>card(id).name+(live.has(id)?tr(' · 监听中'):tr(' · 未监听'))).join('\n');
 }
 
 function renderHead(){
@@ -200,8 +214,8 @@ function renderHead(){
  $('manage').disabled=!g;
  $('openGit').disabled=!g;
  renderPresence(g);
- $('gbName').textContent=g?.name??'群聊';
- $('gbInfo').textContent=g?`${g.members.length+1} 位成员${g.zcode_binding==='creating'||g.codex_binding==='creating'?' · 有会话等待绑定':''}${Object.values(g.agent_bindings||{}).some(p=>p.error)?' · 项目绑定失败':Object.values(g.agent_bindings||{}).some(p=>p.state==='creating')?' · 等待项目会话':''}`:'FoxHub';
+ $('gbName').textContent=g?.name??tr('群聊');
+ $('gbInfo').textContent=g?`${tr('{0} 位成员',g.members.length+1)}${g.zcode_binding==='creating'||g.codex_binding==='creating'?tr(' · 有会话等待绑定'):''}${Object.values(g.agent_bindings||{}).some(p=>p.error)?tr(' · 项目绑定失败'):Object.values(g.agent_bindings||{}).some(p=>p.state==='creating')?tr(' · 等待项目会话'):''}`:'FoxHub';
  $('faces').innerHTML=g?g.members.slice(0,5).map(statusAvatar).join(''):'';
  if(g)renderComposer();else renderUploads([]);
 }
@@ -224,13 +238,13 @@ function renderComposer(){
  const selected=new Set([...d.to,...typedNames(d.text,g)]);
  const lastPos=$('mentions').scrollTop;
  $('mentions').innerHTML=available.map(id=>`<button class="mchip ${selected.has(id)?'on':''}" data-id="${esc(id)}" aria-pressed="${selected.has(id)}" title="${esc(id)}">${statusAvatar(id)} @${nameOf(id)}</button>`).join('')+
- (available.length>1?`<button class="mchip all" data-all="1">${available.every(id=>d.to.has(id))?'取消全选':'@ 全部'}</button>`:available.length?'':'<button class="soft" data-add="1">＋ 添加成员</button>');
+ (available.length>1?`<button class="mchip all" data-all="1">${available.every(id=>d.to.has(id))?tr('取消全选'):tr('@ 全部')}</button>`:available.length?'':`<button class="soft" data-add="1">${tr('＋ 添加成员')}</button>`);
  $('mentions').scrollTop=lastPos;
  renderUploads(d.files);
  $('send').disabled=!!d.sending;
  if(d.changed){
    hint('成员已变更，请确认收件人');
-   const confirm=document.createElement('button');confirm.textContent='确认';confirm.className='soft';
+   const confirm=document.createElement('button');confirm.textContent=tr('确认');confirm.className='soft';
    confirm.onclick=()=>{d.changed=false;hint('');renderComposer();};
    $('hint').append(confirm);
  }
@@ -259,12 +273,12 @@ function receipts(m){
    const bad=inspection||(!retrying&&(!ack||(!stopped&&!handoff))&&['failed','unknown','interrupted','rejected','needs_attention'].includes(d.state));
    const writerBusy=d.role==='codex'&&d.state==='deferred'&&/already has (?:an active|a live local) writer/i.test(d.error||'');
    const dormant=d.role==='zcode'&&d.state==='rejected'&&/\breason=proto_sessionnotfound(?:_|$)/.test(d.error||'');
-   const state=inspection?'轮次核对异常':writerBusy?'等待会话释放写入权':
-     dormant&&retrying?(/_open_(?:unavailable|unsupported|failed)/.test(d.error)?'原会话未打开 · 自动重试':'等待原会话加载 · 自动重试'):
-     retrying?'暂未接收 · 自动重试':stopped?'暂未接收 · 已停止重试':d.state==='pending'&&d.role==='zcode'&&!extension?'扩展离线，已排队':(handoff&&handoffStates[d.state])||states[d.state]||d.state||'';
-   const note=!ack&&(d.state==='notified'?'监听器或收件箱接口已取走消息，会话唤醒和已读均待确认':handoff&&handoffHints[d.state]);
+   const state=inspection?tr('轮次核对异常'):writerBusy?tr('等待会话释放写入权'):
+     dormant&&retrying?(/_open_(?:unavailable|unsupported|failed)/.test(d.error)?tr('原会话未打开 · 自动重试'):tr('等待原会话加载 · 自动重试')):
+     retrying?tr('暂未接收 · 自动重试'):stopped?tr('暂未接收 · 已停止重试'):d.state==='pending'&&d.role==='zcode'&&!extension?tr('扩展离线，已排队'):tr((handoff&&handoffStates[d.state])||states[d.state])||d.state||'';
+   const note=!ack&&(d.state==='notified'?tr('监听器或收件箱接口已取走消息，会话唤醒和已读均待确认'):handoff&&tr(handoffHints[d.state]));
    const details=[state,note,d.transport,d.error].filter(Boolean).join(' · ');
-   return `<span class="receipt ${bad?'bad':ack?'ok':''}" title="${esc(details)}">${ack?icon('check'):''}${nameOf(d.role)} ${ack?'已读'+(bad&&!stopped?' · '+state:''):esc(state)}</span>`;
+   return `<span class="receipt ${bad?'bad':ack?'ok':''}" title="${esc(details)}">${ack?icon('check'):''}${nameOf(d.role)} ${ack?tr('已读')+(bad&&!stopped?' · '+esc(state):''):esc(state)}</span>`;
  }).join('');
 }
 function routeLabel(m){
@@ -272,8 +286,8 @@ function routeLabel(m){
  if(!targets.length && m.target_role)targets.push(m.target_role);
  const g=current();
  if(!targets.length && m.sender!=='owner' && g?.created_at && m.created_at>=g.created_at)targets.push('owner');
- const label=targets.length?targets.map(id=>card(id).name).join('、'):'未记录收件人';
- return `<span class="route"><b>${nameOf(m.sender)}</b><span class="arrow" aria-hidden="true">→</span><span class="to" aria-label="发给 ${esc(label)}">${esc(label)}</span></span>`;
+ const label=targets.length?formatList(targets.map(id=>displayName(card(id)))):tr('未记录收件人');
+ return `<span class="route"><b>${nameOf(m.sender)}</b><span class="arrow" aria-hidden="true">→</span><span class="to" aria-label="${tr('发给')} ${esc(label)}">${esc(label)}</span></span>`;
 }
 function fileSize(n){
  if(!Number.isFinite(n))return '';
@@ -282,9 +296,9 @@ function fileSize(n){
 function attachmentMarkup(m){
  const meta=new Map((m.files||[]).map(f=>[f.id,f]));
  return (m.file_ids||[]).filter(id=>/^[a-f0-9-]{36}$/.test(id)).map(id=>{
-   const f=meta.get(id),name=esc(f?.name||'附件 · '+id.slice(0,8));
-   const thumb=f?.is_image?`<button type="button" class="thumb" data-preview="${id}" aria-label="查看大图 · ${name}"><img loading="lazy" decoding="async" src="/panel-file-preview/${id}" alt="${name}"></button>`:'';
-   return `<span class="attachment">${thumb}<a class="file" href="/v1/files/${id}/download" download title="下载 · ${name}">${icon('download')}<span>${name}</span><small>${fileSize(f?.size)}</small></a></span>`;
+   const f=meta.get(id),name=esc(f?.name||tr('附件 · ')+id.slice(0,8));
+   const thumb=f?.is_image?`<button type="button" class="thumb" data-preview="${id}" aria-label="${tr('查看大图 ·')} ${name}"><img loading="lazy" decoding="async" src="/panel-file-preview/${id}" alt="${name}"></button>`:'';
+   return `<span class="attachment">${thumb}<a class="file" href="/v1/files/${id}/download" download title="${tr('下载 ·')} ${name}">${icon('download')}<span>${name}</span><small>${fileSize(f?.size)}</small></a></span>`;
  }).join('');
 }
 const lightbox=$('lightbox');
@@ -313,7 +327,7 @@ function messageNode(m,animate){
  const div=document.createElement('article');div.className='msg'+(m.sender==='owner'?' mine':'')+(animate?' arrive':'');
  div.id='seq'+m.seq;
  const files=attachmentMarkup(m);
- div.innerHTML=`${avatar(m.sender)}<div class="stack"><div class="who">${routeLabel(m)}<time title="消息 #${m.seq}">${stamp(m.created_at)}</time></div><div class="bubble">${esc(m.body)}${files}</div><div class="readers">${receipts(m)}</div></div>`;
+ div.innerHTML=`${avatar(m.sender)}<div class="stack"><div class="who">${routeLabel(m)}<time title="${tr('消息 #')}${m.seq}">${stamp(m.created_at)}</time></div><div class="bubble">${esc(m.body)}${files}</div><div class="readers">${receipts(m)}</div></div>`;
  return div;
 }
 const feed=$('stream');
@@ -331,13 +345,14 @@ function paint(rows,append=false,live=false){
  let date=append?view.date:null;
  for(const m of rows){
    const day=new Date(m.created_at).toDateString();
-   if(date!==day){const label=document.createElement('div');label.className='day';label.textContent=today(m.created_at)?'今天':new Date(m.created_at).toLocaleDateString('zh-CN');frag.append(label);date=day;}
+   if(date!==day){const label=document.createElement('div');label.className='day';label.textContent=today(m.created_at)?tr('今天'):new Date(m.created_at).toLocaleDateString(uiLanguage.locale);frag.append(label);date=day;}
    frag.append(messageNode(m,live));
  }
  view.date=date;
  if(append)$('messages').append(frag);else $('messages').replaceChildren(frag);
- blank(!view.items.length,'聊点什么吧',current()?.members.length?'选择下方的收件人，发出第一条消息':'点击右上角的成员按钮，邀请 Agent 加入');
+ blank(!view.items.length,tr('聊点什么吧'),current()?.members.length?tr('选择下方的收件人，发出第一条消息'):tr('点击右上角的成员按钮，邀请 Agent 加入'));
 }
+function welcome(){blank(true,tr('欢迎使用 FoxHub'),tr('新建群聊，选择想一起工作的伙伴'));}
 function selectGroup(gid,fromList=false){
  if(!groups.some(g=>g.group_id===gid))gid=null;
  if(!fromList)document.body.classList.remove('list');
@@ -351,7 +366,7 @@ function selectGroup(gid,fromList=false){
    if(!drafts.has(gid))drafts.set(gid,{text:'',to:new Set(),files:[]});
    $('input').value=draft().text;
    resize();
- }else blank(true,'欢迎使用 FoxHub','新建群聊，选择想一起工作的伙伴');
+ }else welcome();
  renderSidebar();renderHead();if(gid)void sync();
 }
 async function sync(older=false){
@@ -384,7 +399,7 @@ async function sync(older=false){
       more=!first&&r.has_more;
     }while(more);
   }
-  if($('hint').textContent.startsWith('加载失败'))hint('');
+  if($('hint').dataset.kind==='load')hint('');
   if(v.rev!==g.receipts&&v.items.length){
     const data=await api('/panel-receipts/'+g.group_id+'?from='+v.items[0].seq);
     if(v!==view)return;
@@ -397,7 +412,7 @@ async function sync(older=false){
     }
     v.rev=g.receipts;if(pinned)bottom();
   }
- }catch(e){if(v===view)hint('加载失败，正在重试 · '+e.message);}
+ }catch(e){if(v===view)hint('加载失败，正在重试 · ','load',e.reason||e.message);}
  finally{v.busy=false;if(v===view&&v.force)void sync();}
 }
 $('older').onclick=()=>sync(true);
@@ -431,8 +446,8 @@ async function refreshGroups(prefer){
      if(changed){renderSidebar();renderHead();if(identityChanged&&view.loaded){paint(view.items);if(atEnd)bottom();}}
      void sync();
    }
-   if($('hint').textContent.startsWith('连接中断'))hint('');
- }catch(e){hint('连接中断，正在重试 · '+e.message);}
+   if($('hint').dataset.kind==='connection')hint('');
+ }catch(e){hint('连接中断，正在重试 · ','connection',e.reason||e.message);}
 }
 async function poll(){await refreshGroups();setTimeout(poll,document.hidden?5500:1450);}
 function resize(){const el=$('input');el.style.height='';el.style.height=Math.min(el.scrollHeight+2,innerHeight*.18)+'px';}
@@ -456,8 +471,8 @@ function renderUploads(files){
  box.innerHTML=files.map(({file},i)=>{
    const name=esc(file.name);
    const thumb=/^image\/(png|jpeg|gif|webp)$/i.test(file.type)
-     ?`<button type="button" class="draftPhoto" aria-label="预览 · ${name}"><img src="${URL.createObjectURL(file)}" alt="${name}"></button>`:'';
-   return `<span class="upload">${thumb}<span title="${name}">${name}</span><button type="button" data-i="${i}" aria-label="移除 · ${name}" title="移除附件">${icon('x')}</button></span>`;
+     ?`<button type="button" class="draftPhoto" aria-label="${tr('预览 ·')} ${name}"><img src="${URL.createObjectURL(file)}" alt="${name}"></button>`:'';
+   return `<span class="upload">${thumb}<span title="${name}">${name}</span><button type="button" data-i="${i}" aria-label="${tr('移除 ·')} ${name}" title="${tr('移除附件')}">${icon('x')}</button></span>`;
  }).join('');
 }
 function addFiles(files,pasted=false){
@@ -544,11 +559,13 @@ async function send(){
      $('input').value=d.text;resize();view.force=true;view.follow=true;void sync();
    }
    void refreshGroups();
- }catch(e){if(e.message.includes('群成员已变更')){d.changed=true;d.fingerprint=null;}if(d===draft())hint('发送失败，已保留草稿 · '+e.message);}
+ }catch(e){if(e.code==='group_members_changed'){d.changed=true;d.fingerprint=null;}if(d===draft())hint('发送失败，已保留草稿 · ','send',e.reason||e.message);}
  finally{d.sending=false;if(d===draft())renderComposer();}
 }
 
 const accessNames={owner:'群主',zcode:'ZCode',codex:'Codex',http:'HTTP',mcp:'MCP'};
+// Localize the untouched owner placeholder, never a saved display name.
+const displayName=c=>c.id==='owner'&&c.revision===1&&c.name==='我'?tr('我'):c.name;
 const adapterNames={native:'原生接入',plugin:'自治插件',listener:'监听接入'};
 // Older Hub versions omit adapter. Use the granted protocol, never a product name.
 function adapterKind(c){
@@ -560,16 +577,16 @@ function listensForMessages(c){
  return c.signal==='wait'&&!!c.wake;
 }
 function adapterSummary(c){
- if(c.id==='owner')return accessNames.owner;
- return adapterNames[adapterKind(c)]+' · '+accessNames[c.access];
+ if(c.id==='owner')return tr(accessNames.owner);
+ return tr(adapterNames[adapterKind(c)])+' · '+accessNames[c.access];
 }
 function deliveryLabel(c){
- if(!c.enabled)return '已停用';
- if(listensForMessages(c))return c.listening?'监听中':'未监听';
- const transports={'codex-hub-batch':'原生唤醒','extension-queue':'扩展队列','hand-off':'插件主动领取',pull:'主动拉取'};
+ if(!c.enabled)return tr('已停用');
+ if(listensForMessages(c))return c.listening?tr('监听中'):tr('未监听');
+ const transports={'codex-hub-batch':tr('原生唤醒'),'extension-queue':tr('扩展队列'),'hand-off':tr('插件主动领取'),pull:tr('主动拉取')};
  if(c.adapter?.transport)return transports[c.adapter.transport];
  if(c.capabilities?.send)return transports['hand-off'];
- return !c.wake?'主动拉取':c.access==='zcode'?'扩展队列':'原生唤醒';
+ return !c.wake?tr('主动拉取'):c.access==='zcode'?tr('扩展队列'):tr('原生唤醒');
 }
 // The panel keeps polling the Hub while a sheet is open. The card as it is now knows more than the
 // row the sheet was opened from does.
@@ -578,16 +595,16 @@ const latest=c=>cards.find(x=>x.id===c?.id)||c;
 // last 45 seconds. It is the plugin's own statement: no authorization and no proof that a message
 // arrived. A Hub that does not report it leaves the field out, and a card without a key has none.
 const handoffWarning=c=>c.handoff_recent===false
-  ?'近 45 秒内，Hub 没有收到插件支持主动领取的通知。'
-  :'当前 Hub 无法显示插件是否支持主动领取。';
+  ?tr('近 45 秒内，Hub 没有收到插件支持主动领取的通知。')
+  :tr('当前 Hub 无法显示插件是否支持主动领取。');
 function handoffText(c,{fresh,plugin}){
  if(!plugin)return '';
- if(fresh)return '新卡保存后才有密钥。插件用密钥连接后，才能告诉 Hub 它支持主动领取。';
+ if(fresh)return tr('新卡保存后才有密钥。插件用密钥连接后，才能告诉 Hub 它支持主动领取。');
  const granted=!!c.capabilities?.send;
- if(c.handoff_recent===true)return (granted?'已授权。':'保存后才会授权。')
-   +'近 45 秒内，插件已声明支持主动领取。消息是否送达请查看投递记录。';
- return (granted?'已授权。':'')+handoffWarning(c)
-   +(c.handoff_recent===false?'请检查插件是否已启动。FoxHub-DSH 1.0.1 仅支持监听。':'');
+ if(c.handoff_recent===true)return (granted?tr('已授权。'):tr('保存后才会授权。'))
+   +tr('近 45 秒内，插件已声明支持主动领取。消息是否送达请查看投递记录。');
+ return (granted?tr('已授权。'):'')+handoffWarning(c)
+   +(c.handoff_recent===false?tr('请检查插件是否已启动。FoxHub-DSH 1.0.1 仅支持监听。'):'');
 }
 // How the open sheet shows the hand-off state of the card it edits. Every sheet starts without one.
 let handoffView=null;
@@ -601,30 +618,30 @@ function action(id,fn){
  el.onclick=async()=>{el.disabled=true;$('error').textContent='';try{await fn();}catch(e){$('error').textContent=e.message;}finally{el.disabled=false;}};
 }
 // The owner decides this one themselves: cancelling leaves the sheet and everything typed in it as it is.
-const confirmHandoff=c=>confirm('要把「'+c.name+'」从“监听接入”改成“自治插件”吗？\n\n'
-  +'切换后，新消息需要插件主动领取。只支持监听的插件将收不到新消息。\n'
+const confirmHandoff=c=>confirm(tr('要把「{0}」从“监听接入”改成“自治插件”吗？',c.name)+'\n\n'
+  +tr('切换后，新消息需要插件主动领取。只支持监听的插件将收不到新消息。\n')
   +handoffWarning(c)+'\n\n'
-  +'不确定请点「取消」。原设置不变，本次编辑会保留。\n'
-  +'确认插件支持主动领取且正在运行，再点「确定」保存。');
+  +tr('不确定请点「取消」。原设置不变，本次编辑会保留。\n')
+  +tr('确认插件支持主动领取且正在运行，再点「确定」保存。'));
 $('closeSheet').onclick=()=>$('sheet').close();
 function selfSetup(){
  const slot=crypto.randomUUID();
  const text=JSON.stringify({mcpServers:{['foxhub-'+slot]:{command:nodeExecutable,args:[connector,'mcp'],
    env:{FOXHUB_URL:location.origin,FOXHUB_SLOT:slot}}}},null,2);
- sheet('Agent 自助接入',`
-   <p class="note">把这份配置交给一个本机助手的 MCP 宿主。每个助手使用独立配置，重启时沿用同一份。</p>
+ sheet(tr('Agent 自助接入'),`
+   <p class="note">${tr('把这份配置交给一个本机助手的 MCP 宿主。每个助手使用独立配置，重启时沿用同一份。')}</p>
    <pre id="setupConfig">${esc(text)}</pre>
-   <p class="note">助手首次连接后调用 <b>hub_register</b>，自行填写身份信息、项目来源和收信方式。密钥保存在助手本机。自助建卡默认使用监听接入。只有支持 <code>/ready</code> 和 <code>/result</code> 的插件才需要群主授权切换。</p>
-   <div class="btns"><button id="setupDone">返回身份卡</button><button class="primary" id="copySetup">复制 MCP 配置</button></div>`);
+   <p class="note">${tr('助手首次连接后调用')} <b>hub_register</b> ${tr('，自行填写身份信息、项目来源和收信方式。密钥保存在助手本机。自助建卡默认使用监听接入。只有支持')} <code>/ready</code> ${tr('和')} <code>/result</code> ${tr('的插件才需要群主授权切换。')}</p>
+   <div class="btns"><button id="setupDone">${tr('返回身份卡')}</button><button class="primary" id="copySetup">${tr('复制 MCP 配置')}</button></div>`);
  $('setupDone').onclick=async()=>{await refreshGroups();listCards();};
- action('copySetup',async()=>{await navigator.clipboard.writeText(text);$('copySetup').textContent='已复制';});
+ action('copySetup',async()=>{await navigator.clipboard.writeText(text);$('copySetup').textContent=tr('已复制');});
 }
 function cardDetails(c){
  const details=[adapterSummary(c)];
  if(c.id!=='owner')details.push(deliveryLabel(c));
- if(c.project_source&&c.project_source!=='none')details.push(c.access==='zcode'?'扩展项目':projectSources[c.project_source]);
- if(c.self_managed)details.push('自主管理');
- if(c.enabled&&c.online&&!(listensForMessages(c)&&c.listening))details.push('最近联系');
+ if(c.project_source&&c.project_source!=='none')details.push(c.access==='zcode'?tr('扩展项目'):tr(projectSources[c.project_source]));
+ if(c.self_managed)details.push(tr('自主管理'));
+ if(c.enabled&&c.online&&!(listensForMessages(c)&&c.listening))details.push(tr('最近联系'));
  return details.join(' · ');
 }
 function refreshCardDetails(){
@@ -639,52 +656,52 @@ function cardRow(c){
  const shared=assistant&&c.enabled&&c.share_local;
  const intro=assistant&&c.introduction?.trim();
  return `<button class="member" data-edit="${esc(c.id)}">${avatar(c.id)}<span class="grow">
-  <span class="line"><b>${esc(c.name)}</b>${shared?'<small class="localBadge">本机互见</small>':''}</span>
+  <span class="line"><b>${esc(displayName(c))}</b>${shared?`<small class="localBadge">${tr('本机互见')}</small>`:''}</span>
   ${intro?`<span class="introSummary">${esc(intro)}</span>`:''}
   <small class="accessDetail">${esc(cardDetails(c))}</small>
  </span>${icon('right')}</button>`;
 }
 function listCards(){
- sheet('身份卡',cards.map(cardRow).join('')+'<div class="btns"><button class="soft" id="setupCard">Agent 自助接入</button><button class="primary" id="addCard">＋ 新建身份卡</button></div>');
+ sheet(tr('身份卡'),cards.map(cardRow).join('')+`<div class="btns"><button class="soft" id="setupCard">${tr('Agent 自助接入')}</button><button class="primary" id="addCard">${tr('＋ 新建身份卡')}</button></div>`);
  for(const el of document.querySelectorAll('[data-edit]'))el.onclick=()=>editCard(card(el.dataset.edit));
  $('addCard').onclick=()=>editCard();$('setupCard').onclick=selfSetup;
 }
 $('miniCards').onclick=$('cards').onclick=listCards;$('myself').onclick=()=>editCard(card('owner'));
-const picker='<input type="file" id="pick" hidden accept="image/jpeg,image/png,image/webp"><button class="soft" id="choose">选择图片</button><button id="reset">恢复默认</button>';
+const picker=()=>`<input type="file" id="pick" hidden accept="image/jpeg,image/png,image/webp"><button class="soft" id="choose">${tr('选择图片')}</button><button id="reset">${tr('恢复默认')}</button>`;
 function pick(size,update){
  $('choose').onclick=()=>$('pick').click();$('reset').onclick=()=>update(null);
  $('pick').onchange=async e=>{
    const f=e.target.files[0];if(!f)return;e.target.value='';
    try{
-     if(f.size>25*1024*1024||!['image/jpeg','image/png','image/webp'].includes(f.type))throw Error('请选择 25 MB 以内的 PNG、JPG 或 WebP');
+     if(f.size>25*1024*1024||!['image/jpeg','image/png','image/webp'].includes(f.type))throw Error(tr('请选择 25 MB 以内的 PNG、JPG 或 WebP'));
      const img=await createImageBitmap(f);
      const canvas=document.createElement('canvas'),square=size===384;
      const w=square?Math.min(img.width,img.height):img.width,h=square?w:img.height,ratio=Math.min(1,size/Math.max(w,h));
      canvas.width=Math.max(1,w*ratio);canvas.height=Math.max(1,h*ratio);
      canvas.getContext('2d').drawImage(img,(img.width-w)/2,(img.height-h)/2,w,h,0,0,canvas.width,canvas.height);
      img.close();update(canvas.toDataURL('image/webp',.88));$('error').textContent='';
-   }catch(e){$('error').textContent='读取图片失败 · '+e.message;}
+   }catch(e){$('error').textContent=tr('读取图片失败 · ')+e.message;}
  };
 }
 const codexHooksInstall='node codex-hooks.mjs install --with-rule';
 const pluginSignalHint='插件可用 GET /v1/agent/signal?scope_session=...&timeout=20 等待。handoff_pending > 0 且目标就绪时调用 /ready。信号不取消息，也不代表已读。';
 function adapterFields(c){
  return `<div class="adapterFields">
-   <label for="adapterKind">接入方式 · 按 Hub 收信接口选择</label>
+   <label for="adapterKind">${tr('接入方式 · 按 Hub 收信接口选择')}</label>
    <select id="adapterKind" aria-describedby="adapterHint">
-     <option value="listener">监听接入 · wait / inbox</option>
-     <option value="plugin">自治插件 · ready / result</option>
+     <option value="listener">${tr('监听接入 · wait / inbox')}</option>
+     <option value="plugin">${tr('自治插件 · ready / result')}</option>
    </select>
    <p class="note" id="adapterHint" aria-live="polite"></p>
    <p class="note" id="handoffState" aria-live="polite" hidden></p>
    <div id="pluginOptions" class="capOptions" hidden>
-     <small>${esc(pluginSignalHint)}</small>
-     <label><input type="checkbox" id="readState"> 由插件报告会话忙闲</label>
-     <label><input type="checkbox" id="inspectDelivery"> 允许插件报告单次投递的执行状态</label>
+     <small>${esc(tr(pluginSignalHint))}</small>
+     <label><input type="checkbox" id="readState"> ${tr('由插件报告会话忙闲')}</label>
+     <label><input type="checkbox" id="inspectDelivery"> ${tr('允许插件报告单次投递的执行状态')}</label>
    </div>
-   <label for="access">连接接口</label>
-   <select id="access"><option value="mcp">MCP · 本地标准输入输出</option><option value="http">HTTP · 本地接口</option></select>
-   ${c?'':'<small>使用 Codex 原生接入或 ZCode 插件时，请编辑已有的身份卡。</small>'}
+   <label for="access">${tr('连接接口')}</label>
+   <select id="access"><option value="mcp">${tr('MCP · 本地标准输入输出')}</option><option value="http">${tr('HTTP · 本地接口')}</option></select>
+   ${c?'':`<small>${tr('使用 Codex 原生接入或 ZCode 插件时，请编辑已有的身份卡。')}</small>`}
  </div>`;
 }
 function adapterEditor(c){
@@ -709,8 +726,8 @@ function adapterEditor(c){
    $('pluginOptions').hidden=!plugin;
    $('signalFields').hidden=plugin;
    $('adapterHint').textContent=plugin?
-     '保存即授权插件用 /ready 领取、/result 回报。只支持 /wait 或 /inbox 的旧插件将收不到新消息。':
-     '通过 /wait 或 /inbox 收信时选此项。FoxHub-DSH 1.0.1、Claude Code 和 Antigravity（AGY）均使用这一方式。';
+     tr('保存即授权插件用 /ready 领取、/result 回报。只支持 /wait 或 /inbox 的旧插件将收不到新消息。'):
+     tr('通过 /wait 或 /inbox 收信时选此项。FoxHub-DSH 1.0.1、Claude Code 和 Antigravity（AGY）均使用这一方式。');
    showHandoff();
  };
  kind.onchange();
@@ -734,54 +751,54 @@ function cardCapabilities(c){
 function editCard(c){
  const fresh=!c,id=c?.id||'agent-new',custom=id.startsWith('agent-'),owner=id==='owner';
  let photo;
- sheet(fresh?'新建身份卡':'编辑身份卡',`
+ sheet(fresh?tr('新建身份卡'):tr('编辑身份卡'),`
  <div class="cardFields">
- <div class="line"><span id="photo">${avatar(id)}</span>${picker}</div>
- <label for="nickname">显示名称</label><input id="nickname" maxlength="32" placeholder="例如 助手" value="${esc(c?.name)}">
- ${fresh?'<label for="handle">唯一标识 · 保存后固定</label><div class="line">agent-<input id="handle" maxlength="40" placeholder="helper"></div>':`<p class="note">${esc(id)}${custom?'':' · '+esc(adapterSummary(c))}</p>`}
+ <div class="line"><span id="photo">${avatar(id)}</span>${picker()}</div>
+ <label for="nickname">${tr('显示名称')}</label><input id="nickname" maxlength="32" placeholder="${tr('例如 助手')}" value="${esc(c?.name)}">
+ ${fresh?`<label for="handle">${tr('唯一标识 · 保存后固定')}</label><div class="line">agent-<input id="handle" maxlength="40" placeholder="helper"></div>`:`<p class="note">${esc(id)}${custom?'':' · '+esc(adapterSummary(c))}</p>`}
  ${custom?adapterFields(c):''}
  ${id==='codex'?`<details id="codexHooks">
-  <summary><b>Codex 信号灯</b> <small>未读提醒 · 安装与管理</small></summary>
-  <p class="note">先接入 FoxHub 原生 MCP。信号灯仅对当前用户的所有项目生效，未绑定群聊的会话保持静默。</p>
-  <p class="note">Windows 便携包中双击 <code>Codex Hooks.cmd</code>，选 1 安装提醒并写入个人 AGENTS.md。选 4 可查看 MCP 配置。</p>
-  <p class="note">从源码运行时，在仓库根目录执行</p>
-  <div class="line"><code class="grow note">${codexHooksInstall}</code><button type="button" class="soft" id="copyCodexHooks">复制命令</button></div>
-  <p class="note">首次安装或更换路径后，请本人在 Codex 中运行 <code>/hooks</code>，审阅并信任三项钩子。</p>
-  <p class="note">用 <code>node codex-hooks.mjs status</code> 查看状态，或用 <code>node codex-hooks.mjs uninstall</code> 卸载。</p>
+  <summary><b>${tr('Codex 信号灯')}</b> <small>${tr('未读提醒 · 安装与管理')}</small></summary>
+  <p class="note">${tr('先接入 FoxHub 原生 MCP。信号灯仅对当前用户的所有项目生效，未绑定群聊的会话保持静默。')}</p>
+  <p class="note">${tr('Windows 便携包中双击')} <code>Codex Hooks.cmd</code> ${tr('，选 1 安装提醒并写入个人 AGENTS.md。选 4 可查看 MCP 配置。')}</p>
+  <p class="note">${tr('从源码运行时，在仓库根目录执行')}</p>
+  <div class="line"><code class="grow note">${codexHooksInstall}</code><button type="button" class="soft" id="copyCodexHooks">${tr('复制命令')}</button></div>
+  <p class="note">${tr('首次安装或更换路径后，请本人在 Codex 中运行')} <code>/hooks</code> ${tr('，审阅并信任三项钩子。')}</p>
+  <p class="note">${tr('用')} <code>node codex-hooks.mjs status</code> ${tr('查看状态，或用')} <code>node codex-hooks.mjs uninstall</code> ${tr('卸载。')}</p>
  </details>`:''}
  ${owner?'':`<div class="publicCard">
-  <div class="line"><label for="introduction" class="grow">公开自我介绍</label><small id="introCount"></small></div>
-  <textarea id="introduction" rows="3" maxlength="500" aria-describedby="introHint introCount" placeholder="怎么称呼我、我的性格和特长、喜欢怎样合作…">${esc(c?.introduction)}</textarea>
-  <small id="introHint">同群中已启用的助手可见名称、标识和介绍。请勿填写私密信息。</small>
-  <label><input id="shareLocal" type="checkbox" aria-describedby="sharingHint" ${c?.share_local?'checked':''}> 允许本机跨群互见名片</label>
-  <small id="sharingHint">仅群主可设置。双方都开启后才能跨群互见，群聊和项目权限不变。</small>
+  <div class="line"><label for="introduction" class="grow">${tr('公开自我介绍')}</label><small id="introCount"></small></div>
+  <textarea id="introduction" rows="3" maxlength="500" aria-describedby="introHint introCount" placeholder="${tr('怎么称呼我、我的性格和特长、喜欢怎样合作…')}">${esc(c?.introduction)}</textarea>
+  <small id="introHint">${tr('同群中已启用的助手可见名称、标识和介绍。请勿填写私密信息。')}</small>
+  <label><input id="shareLocal" type="checkbox" aria-describedby="sharingHint" ${c?.share_local?'checked':''}> ${tr('允许本机跨群互见名片')}</label>
+  <small id="sharingHint">${tr('仅群主可设置。双方都开启后才能跨群互见，群聊和项目权限不变。')}</small>
  </div>
- <label for="profile">个人工作偏好 · 不随名片分享</label>
- <textarea id="profile" rows="3" maxlength="2000" placeholder="职责、回复习惯、协作约定…">${esc(c?.profile)}</textarea>
- <p class="note">助手可自行更新介绍和工作偏好。</p>`}
- ${owner?'':`<div id="signalFields"><label for="signal">消息信号</label><select id="signal"><option value="pull">主动拉取 · 只进收件箱</option>
- ${custom?'<option value="wait">长轮询 · 由监听器接收</option>':`<option value="native">${id==='zcode'?'扩展队列':'原生通道'} · 忙碌时等待</option>`}</select>
- <label><input type="checkbox" id="wake"> 允许闲时唤醒</label>
- <p class="note">${custom?'长轮询需要运行监听器。能否自动唤醒空闲会话取决于宿主。关闭唤醒后，新消息只进收件箱。':'影响新群消息，已入队的投递保留原策略。'}</p></div>
- ${custom?`<div class="line"><label for="projectSource" class="grow">项目列表读取方式</label><button class="soft" id="previewProjects" hidden>查看项目</button></div>
- <select id="projectSource"><option value="none">仅群聊 · 不提供项目</option><option value="published">Agent 提供清单</option><option value="host">宿主实时读取</option></select>
+ <label for="profile">${tr('个人工作偏好 · 不随名片分享')}</label>
+ <textarea id="profile" rows="3" maxlength="2000" placeholder="${tr('职责、回复习惯、协作约定…')}">${esc(c?.profile)}</textarea>
+ <p class="note">${tr('助手可自行更新介绍和工作偏好。')}</p>`}
+ ${owner?'':`<div id="signalFields"><label for="signal">${tr('消息信号')}</label><select id="signal"><option value="pull">${tr('主动拉取 · 只进收件箱')}</option>
+ ${custom?`<option value="wait">${tr('长轮询 · 由监听器接收')}</option>`:`<option value="native">${id==='zcode'?tr('扩展队列'):tr('原生通道')} ${tr('· 忙碌时等待')}</option>`}</select>
+ <label><input type="checkbox" id="wake"> ${tr('允许闲时唤醒')}</label>
+ <p class="note">${custom?tr('长轮询需要运行监听器。能否自动唤醒空闲会话取决于宿主。关闭唤醒后，新消息只进收件箱。'):tr('影响新群消息，已入队的投递保留原策略。')}</p></div>
+ ${custom?`<div class="line"><label for="projectSource" class="grow">${tr('项目列表读取方式')}</label><button class="soft" id="previewProjects" hidden>${tr('查看项目')}</button></div>
+ <select id="projectSource"><option value="none">${tr('仅群聊 · 不提供项目')}</option><option value="published">${tr('Agent 提供清单')}</option><option value="host">${tr('宿主实时读取')}</option></select>
  <p class="note" id="projectHint"></p><div id="projectPreview" class="note"></div>
  <div id="projectOptions" class="capOptions" hidden>
-   <label><input id="listSessions" type="checkbox"> 列出并绑定已有会话</label>
-   <label><input id="createSession" type="checkbox"> 允许在项目中新建会话</label>
-   <small>新建会话需要运行项目适配器。关闭选项会保留已完成的绑定。</small>
- </div>`:`<p class="note">项目列表与会话由${id==='zcode'?' ZCode 插件':'原生宿主'}提供。</p>`}`}
- ${custom?`<label><input id="selfManaged" type="checkbox" ${c?.self_managed?'checked':''}> 允许助手自行调整连接接口、项目清单、消息信号和唤醒</label>`:''}
- ${custom&&!fresh?`<label><input id="enabled" type="checkbox" ${c.enabled?'checked':''}> 启用身份卡</label>
- <label><input id="rotate" type="checkbox"> 重置密钥（旧密钥立即失效）</label>`:''}
+   <label><input id="listSessions" type="checkbox"> ${tr('列出并绑定已有会话')}</label>
+   <label><input id="createSession" type="checkbox"> ${tr('允许在项目中新建会话')}</label>
+   <small>${tr('新建会话需要运行项目适配器。关闭选项会保留已完成的绑定。')}</small>
+ </div>`:`<p class="note">${tr('项目列表与会话由{0}提供。',id==='zcode'?tr(' ZCode 插件'):tr('原生宿主'))}</p>`}`}
+ ${custom?`<label><input id="selfManaged" type="checkbox" ${c?.self_managed?'checked':''}> ${tr('允许助手自行调整连接接口、项目清单、消息信号和唤醒')}</label>`:''}
+ ${custom&&!fresh?`<label><input id="enabled" type="checkbox" ${c.enabled?'checked':''}> ${tr('启用身份卡')}</label>
+ <label><input id="rotate" type="checkbox"> ${tr('重置密钥（旧密钥立即失效）')}</label>`:''}
  </div>
- <div class="btns">${custom&&!fresh?'<button id="how">接入说明</button>':''}<button id="back">返回</button><button id="saveCard" class="primary">保存</button></div>`);
+ <div class="btns">${custom&&!fresh?`<button id="how">${tr('接入说明')}</button>`:''}<button id="back">${tr('返回')}</button><button id="saveCard" class="primary">${tr('保存')}</button></div>`);
  if(custom){adapterEditor(c);projectEditor(c);}
  if(id==='codex'){
    const copy=$('copyCodexHooks');
    action('copyCodexHooks',async()=>{
-     try{await navigator.clipboard.writeText(codexHooksInstall);copy.textContent='已复制';}
-     catch{throw Error('无法写入剪贴板，请手动复制上方命令。');}
+     try{await navigator.clipboard.writeText(codexHooksInstall);copy.textContent=tr('已复制');}
+     catch{throw Error(tr('无法写入剪贴板，请手动复制上方命令。'));}
    });
  }
  if(!owner){
@@ -801,7 +818,7 @@ function editCard(c){
      access:$('access')?.value,project_source:$('projectSource')?.value,signal:$('signal')?.value,wake:$('wake')?.checked,self_managed:$('selfManaged')?.checked,enabled:$('enabled')?.checked,rotate:$('rotate')?.checked};
    if(custom)b.capabilities=cardCapabilities(c);
    if(custom && b.project_source==='published' && c?.project_source!=='published' && !b.self_managed)
-     throw Error('请先允许 Agent 自主管理，提交项目清单后可再次锁定。');
+     throw Error(tr('请先允许 Agent 自主管理，提交项目清单后可再次锁定。'));
    // Handing a listener's card to a plugin ends what that listener was receiving. When the Hub has not
    // seen the plugin say it takes hand-offs, the owner is the one who says it does. A new card has no
    // listener to end, and a card already handed off changes no authorization.
@@ -813,35 +830,35 @@ function editCard(c){
  });
 }
 function instructions(c,token){
- const env={FOXHUB_URL:location.origin,FOXHUB_TOKEN:token||'<使用已保存的密钥>'};
+ const env={FOXHUB_URL:location.origin,FOXHUB_TOKEN:token||tr('<使用已保存的密钥>')};
  const plugin=adapterKind(c)==='plugin',mcp=c.access==='mcp';
  const text=c.access==='mcp'?JSON.stringify({mcpServers:{[c.id]:{command:nodeExecutable,args:[connector,'mcp'],env}}},null,2):
   `${location.origin}/v1/agent/\nAuthorization: Bearer ${env.FOXHUB_TOKEN}\nGET me · signal · inbox${listensForMessages(c)?' · wait':''} · project-task\nPOST send · ack · me · project-result${plugin?' · ready · result'+(c.capabilities?.inspect_delivery?' · inspect':''):''}`;
  const receiving=plugin?
-   `<p class="note">使用此卡的密钥运行独立插件。${mcp?'MCP 可供助手查收并确认，投递仍需插件调用 HTTP 接口。':''}</p>
-    <p class="note">${esc(pluginSignalHint)}</p>
-    <p class="note">插件向 <code>/v1/agent/ready</code> 提交 scope_session${c.capabilities?.read_state?' 和目标会话的状态 target':''}，按每条交接的 seq 和 attempt 调用 <code>/v1/agent/result</code> 回报。助手实际读完后再确认已读。</p>
-    <p class="note">接入示例见源码中的 <code>examples/agent-plugin.mjs</code>。</p>`:
+   `<p class="note">${tr('使用此卡的密钥运行独立插件。')}${mcp?tr('MCP 可供助手查收并确认，投递仍需插件调用 HTTP 接口。'):''}</p>
+    <p class="note">${esc(tr(pluginSignalHint))}</p>
+    <p class="note">${tr('插件向')} <code>/v1/agent/ready</code> ${tr('提交 scope_session')}${c.capabilities?.read_state?tr(' 和目标会话的状态 target'):''}${tr('，按每条交接的 seq 和 attempt 调用')} <code>/v1/agent/result</code>${tr('回报。助手实际读完后再确认已读。')}</p>
+    <p class="note">${tr('接入示例见源码中的')} <code>examples/agent-plugin.mjs</code>${tr('。')}</p>`:
    listensForMessages(c)?
-    `<p class="note">使用独立监听器时，设置自助接入时的 FOXHUB_SLOT 或该卡的 FOXHUB_TOKEN，然后执行</p>
-     <code class="note">"${esc(nodeExecutable)}" "${esc(connector)}" run "${esc(nodeExecutable)}" 你的处理器.mjs</code><p class="note">处理器从标准输入读取 JSON，完成后输出 {"ack":true,"reply":"回复内容"}。详见 README.md。</p>`:
-    `<p class="note">当前由助手主动调用 <code>${mcp?'hub_read':'GET inbox'}</code> 查看收件箱。要启用监听，请在身份卡里选择长轮询并允许闲时唤醒。</p>`;
- sheet('接入 '+c.name,`<p class="note">${token?'密钥只显示这一次，请妥善保存，勿发到群聊。':'密钥丢失时可在身份卡中重置。'}</p><pre id="secret">${esc(text)}</pre>
- <p class="note">将身份卡加入群聊后，通过 ${mcp?'hub_status':'GET me'} 获取各群的 <code>groups[].scope</code>，作为 scope_session。</p>
+    `<p class="note">${tr('使用独立监听器时，设置自助接入时的 FOXHUB_SLOT 或该卡的 FOXHUB_TOKEN，然后执行')}</p>
+     <code class="note">"${esc(nodeExecutable)}" "${esc(connector)}" run "${esc(nodeExecutable)}" ${tr('你的处理器.mjs')}</code><p class="note">${tr('处理器从标准输入读取 JSON，完成后输出 {')}"ack":true,"reply":"${tr('回复内容')}"${tr('}。详见 README.md。')}</p>`:
+    `<p class="note">${tr('当前由助手主动调用')} <code>${mcp?'hub_read':'GET inbox'}</code> ${tr('查看收件箱。要启用监听，请在身份卡里选择长轮询并允许闲时唤醒。')}</p>`;
+ sheet(tr('接入 ')+c.name,`<p class="note">${token?tr('密钥只显示这一次，请妥善保存，勿发到群聊。'):tr('密钥丢失时可在身份卡中重置。')}</p><pre id="secret">${esc(text)}</pre>
+ <p class="note">${tr('将身份卡加入群聊后，通过')} ${mcp?'hub_status':'GET me'} ${tr('获取各群的')} <code>groups[].scope</code>${tr('，作为 scope_session。')}</p>
  ${receiving}
- ${c.project_source==='host'||projectModes(c).includes('new')?'<p class="note">使用项目适配器时，另运行 <code>node agent.mjs projects node 你的项目适配器.mjs</code>，按需处理 list_projects 或 create_session。</p>':''}
- <div class="btns"><button id="done">完成</button><button id="copy" class="primary">复制${c.access==='mcp'?'配置':'信息'}</button></div>`);
+ ${c.project_source==='host'||projectModes(c).includes('new')?`<p class="note">${tr('使用项目适配器时，另运行')} <code>${tr('node agent.mjs projects node 你的项目适配器.mjs')}</code>${tr('，按需处理 list_projects 或 create_session。')}</p>`:''}
+ <div class="btns"><button id="done">${tr('完成')}</button><button id="copy" class="primary">${c.access==='mcp'?tr('复制配置'):tr('复制信息')}</button></div>`);
  $('done').onclick=listCards;
- action('copy',async()=>{await navigator.clipboard.writeText(text);$('copy').textContent='已复制';});
+ action('copy',async()=>{await navigator.clipboard.writeText(text);$('copy').textContent=tr('已复制');});
 }
 function looks(){
  let wallpaper;
- sheet('聊天外观',`<div id="preview"><span class="bubble">今天想聊点什么？</span></div>
- <div class="line section">${picker}</div>
- <label>背景柔化 <span id="percent"></span></label><input type="range" id="dim" min="0" max="100" value="${appearance.dim}" style="width:100%">
- <label><input type="checkbox" id="motion" ${appearance.motion?'checked':''}> 新消息气泡动画</label>
- <p class="note">适用于本机所有群聊。支持 PNG、JPG 和 WebP。动效遵循系统的减少动态效果设置。</p>
- <div class="btns"><button id="lookCancel">取消</button><button class="primary" id="lookSave">保存外观</button></div>`);
+ sheet(tr('聊天外观'),`<div id="preview"><span class="bubble">${tr('今天想聊点什么？')}</span></div>
+ <div class="line section">${picker()}</div>
+ <label>${tr('背景柔化')} <span id="percent"></span></label><input type="range" id="dim" min="0" max="100" value="${appearance.dim}" style="width:100%">
+ <label><input type="checkbox" id="motion" ${appearance.motion?'checked':''}> ${tr('新消息气泡动画')}</label>
+ <p class="note">${tr('适用于本机所有群聊。支持 PNG、JPG 和 WebP。动效遵循系统的减少动态效果设置。')}</p>
+ <div class="btns"><button id="lookCancel">${tr('取消')}</button><button class="primary" id="lookSave">${tr('保存外观')}</button></div>`);
  const preview=()=>{
    const alpha=+$('dim').value/100,mask=`rgba(246,244,255,${alpha})`;
    const url=wallpaper===undefined?imageURL(appearance.wallpaper):wallpaper||imageURL();
@@ -874,27 +891,27 @@ function projectEditor(c){
    preview.hidden=!c?.enabled||source.value==='none'||source.value!==c.project_source;
    list.replaceChildren();
    note.textContent={
-     none:'可直接入群，不读取项目列表。',
-     published:'Agent 用 hub_register 或 hub_tune 提交可共享的项目和会话。关闭自主管理后，清单会锁定。',
-     host:'按需向宿主请求项目和会话。请使用该卡的凭据运行项目适配器，无需打开闲时唤醒。'
+     none:tr('可直接入群，不读取项目列表。'),
+     published:tr('Agent 用 hub_register 或 hub_tune 提交可共享的项目和会话。关闭自主管理后，清单会锁定。'),
+     host:tr('按需向宿主请求项目和会话。请使用该卡的凭据运行项目适配器，无需打开闲时唤醒。')
    }[source.value];
-   if(c?.project_source==='published'&&source.value!=='published')note.textContent+=' 保存将清除原清单。';
+   if(c?.project_source==='published'&&source.value!=='published')note.textContent+=tr(' 保存将清除原清单。');
  };
  source.onchange();
  preview.onclick=async()=>{
    preview.disabled=true;
-   list.textContent='正在读取项目…';
+   list.textContent=tr('正在读取项目…');
    try{
      const {projects}=await projectList(c.id);
      if(source.value!==c.project_source)return;
-     list.textContent=projects.length?projects.map(p=>p.name+' · '+p.sessions.length+' 个会话').join('\n'):'暂时没有可选项目';
+     list.textContent=projects.length?projects.map(p=>p.name+' · '+tr('{0} 个会话',p.sessions.length)).join('\n'):tr('暂时没有可选项目');
    }catch(e){list.textContent=e.message;}
    finally{preview.disabled=false;}
  };
 }
 function bindingText(p){
  if(!p)return '';
- const detail=p.state==='creating'?'等待宿主创建会话':p.error||p.session_id||'项目上下文';
+ const detail=p.state==='creating'?tr('等待宿主创建会话'):panelStatus(p.error)||p.session_id||tr('项目上下文');
  return p.name+' · '+detail;
 }
 function choices(container,ids,bindings={},draft={}){
@@ -905,28 +922,28 @@ function choices(container,ids,bindings={},draft={}){
    const modes=projectModes(c),hasList=modes.length>0;
    return `<div class="invite">
     <label class="member">${avatar(c.id)}<span class="grow"><b>${esc(c.name)}</b>
-    <small class="accessDetail">${esc(c.id)} · ${esc(adapterSummary(c))} · ${c.enabled?projectSources[c.project_source]||'仅群聊':'已停用'}</small></span>
+    <small class="accessDetail">${esc(c.id)} · ${esc(adapterSummary(c))} · ${c.enabled?tr(projectSources[c.project_source])||tr('仅群聊'):tr('已停用')}</small></span>
     <input type="checkbox" value="${esc(c.id)}" ${joined?'checked':''}></label>
     ${binding?`<div class="binding ${binding.error?'status':''}"><span class="grow">${esc(bindingText(binding))}</span>
-      ${binding.state==='failed'&&modes.includes('new')&&c.enabled?'<button class="soft retry">重试</button>':''}</div>`:''}
+      ${binding.state==='failed'&&modes.includes('new')&&c.enabled?`<button class="soft retry">${tr('重试')}</button>`:''}</div>`:''}
     ${(hasList||binding||draft[c.id])&&c.enabled?`<div class="projectPicker" hidden>
-      <select class="mode" aria-label="${esc(c.name)} · 绑定方式">
-        ${joined&&edit?'<option value="keep">保留当前绑定</option>':''}
-        ${modes.includes('new')?'<option value="new">在项目中新建会话</option>':''}
-        ${modes.includes('existing')?'<option value="existing">绑定项目中的已有会话</option>':''}
-        ${modes.includes('project')?'<option value="project">只绑定项目</option>':''}
-        <option value="plain">普通入群 · 不绑定项目</option>
+      <select class="mode" aria-label="${esc(c.name)} ${tr('· 绑定方式')}">
+        ${joined&&edit?`<option value="keep">${tr('保留当前绑定')}</option>`:''}
+        ${modes.includes('new')?`<option value="new">${tr('在项目中新建会话')}</option>`:''}
+        ${modes.includes('existing')?`<option value="existing">${tr('绑定项目中的已有会话')}</option>`:''}
+        ${modes.includes('project')?`<option value="project">${tr('只绑定项目')}</option>`:''}
+        <option value="plain">${tr('普通入群 · 不绑定项目')}</option>
       </select>
       <div class="projectFields" hidden>
-       <div class="line"><select class="project" aria-label="${esc(c.name)} · 项目"></select><button class="soft refresh">刷新</button></div>
-       <select class="session" aria-label="${esc(c.name)} · 会话" hidden></select>
+       <div class="line"><select class="project" aria-label="${esc(c.name)} ${tr('· 项目')}"></select><button class="soft refresh">${tr('刷新')}</button></div>
+       <select class="session" aria-label="${esc(c.name)} ${tr('· 会话')}" hidden></select>
        <small aria-live="polite"></small>
       </div>
-      <small class="changeWarning" hidden>换绑会取消原会话未完成的投递，保留原会话。</small>
+      <small class="changeWarning" hidden>${tr('换绑会取消原会话未完成的投递，保留原会话。')}</small>
     </div>`:''}
    </div>`;
- }).join('') || (edit?'<p class="note">新建身份卡后，就可以在这里邀请成员。</p>':'');
- if(!edit && people.length) container.insertAdjacentHTML('afterbegin','<h4 class="section">邀请身份卡</h4>');
+ }).join('') || (edit?`<p class="note">${tr('新建身份卡后，就可以在这里邀请成员。')}</p>`:'');
+ if(!edit && people.length) container.insertAdjacentHTML('afterbegin',`<h4 class="section">${tr('邀请身份卡')}</h4>`);
  const readers=[];
  for(const el of container.querySelectorAll('.invite')){
    const box=el.querySelector('input'),id=box.value,c=card(id),prev=draft[id];
@@ -939,22 +956,22 @@ function choices(container,ids,bindings={},draft={}){
    const selected=()=>data?.projects.find(p=>p.project_id===project.value);
    function showSessions(want){
      session.hidden=mode.value!=='existing';
-     fillSelect(session,(selected()?.sessions||[]).map(s=>({value:s.session_id,label:s.title})),'此项目未提供已有会话');
+     fillSelect(session,(selected()?.sessions||[]).map(s=>({value:s.session_id,label:s.title})),tr('此项目未提供已有会话'));
      if(want)session.value=want;
-     hint.textContent=mode.value==='new'?'需要宿主处理 create_session，返回会话后才可收信。':mode.value==='project'?'每条消息附带项目，宿主自行处理上下文。':'仅列出此项目已共享的会话。';
+     hint.textContent=mode.value==='new'?tr('需要宿主处理 create_session，返回会话后才可收信。'):mode.value==='project'?tr('每条消息附带项目，宿主自行处理上下文。'):tr('仅列出此项目已共享的会话。');
    }
    async function load(){
      if(refresh.disabled)return;
      const chosen=desired?.project_id||project.value,old=desired?.session_id||session.value;
      data=null;refresh.disabled=true;session.hidden=true;hint.textContent='';
-     fillSelect(project,[],'正在读取项目…');
+     fillSelect(project,[],tr('正在读取项目…'));
      try{
        data=await projectList(id);
-       fillSelect(project,data.projects.map(p=>({value:p.project_id,label:p.name+' · '+p.project_id})),'当前没有可选项目');
+       fillSelect(project,data.projects.map(p=>({value:p.project_id,label:p.name+' · '+p.project_id})),tr('当前没有可选项目'));
        if(chosen)project.value=chosen;
-       else if(data.projects.length>1)project.insertBefore(new Option('请选择项目','',true,true),project.firstChild);
+       else if(data.projects.length>1)project.insertBefore(new Option(tr('请选择项目'),'',true,true),project.firstChild);
        showSessions(old);desired=null;
-     }catch(e){fillSelect(project,[],'读取失败');hint.textContent=e.message;}
+     }catch(e){fillSelect(project,[],tr('读取失败'));hint.textContent=e.message;}
      finally{refresh.disabled=false;}
    }
    function display(){
@@ -968,7 +985,7 @@ function choices(container,ids,bindings={},draft={}){
      mode.value=prev?.mode||'plain';
      if(!mode.value){
        // Never replace a withdrawn grant in a saved draft with a different binding.
-       const prompt=new Option('权限已变更，请重新选择绑定方式','',true,true);
+       const prompt=new Option(tr('权限已变更，请重新选择绑定方式'),'',true,true);
        prompt.disabled=true;
        mode.insertBefore(prompt,mode.firstChild);
      }
@@ -984,7 +1001,7 @@ function choices(container,ids,bindings={},draft={}){
      if(!box.checked||mode.value==='keep')return;
      if(mode.value==='plain'){if(bindings[id])result[id]=null;return;}
      if(!mode.value||!selected()||(mode.value==='existing'&&!session.value))
-       throw Error('请为 '+c.name+' 选择可用的项目与绑定方式');
+       throw Error(tr('请为 {0} 选择可用的项目与绑定方式',c.name));
      result[id]={mode:mode.value,project_id:project.value,catalog_version:data.catalog_version,
        ...(mode.value==='existing'?{session_id:session.value}:{})};
    });
@@ -999,16 +1016,16 @@ function choices(container,ids,bindings={},draft={}){
 const checked=el=>Array.from(el.querySelectorAll('input:checked'),e=>e.value);
 function manage(){
  const g=current();if(!g)return;
- sheet('群成员与会话',`<div class="note">${esc(g.name)} · ${g.members.length+1} 位成员</div>
+ sheet(tr('群成员与会话'),`<div class="note">${esc(g.name)} · ${tr('{0} 位成员',g.members.length+1)}</div>
  ${['zcode','codex'].map((id,i)=>{
    const suffix=i?'Cx':'Zc',target=i?g.codex_thread:g.zcode_session;
-   return `<div class="member">${avatar(id)}<div class="grow"><b>${nameOf(id)}</b><small>${esc(adapterSummary(card(id)))} · ${esc(target?.slice(0,14)||'未加入')}</small></div>
-   <button class="soft" id="rebind${suffix}">${target?'换绑':'加入'}</button>${target||g[id+'_binding']==='creating'?`<button id="unbind${suffix}">移除</button>`:''}</div>`;
+   return `<div class="member">${avatar(id)}<div class="grow"><b>${nameOf(id)}</b><small>${esc(adapterSummary(card(id)))} · ${esc(target?.slice(0,14)||tr('未加入'))}</small></div>
+   <button class="soft" id="rebind${suffix}">${target?tr('换绑'):tr('加入')}</button>${target||g[id+'_binding']==='creating'?`<button id="unbind${suffix}">${tr('移除')}</button>`:''}</div>`;
  }).join('')}
- <div class="section"><div class="line"><b class="grow">通过身份卡邀请</b><button id="toCards" class="soft">管理身份卡</button></div>
+ <div class="section"><div class="line"><b class="grow">${tr('通过身份卡邀请')}</b><button id="toCards" class="soft">${tr('管理身份卡')}</button></div>
  <div id="members"></div></div>
- <div class="section line"><div class="grow"><b>ZCode</b><div class="note" id="zcodeHint">${extension?'插件在线':'检查状态中…'}</div></div><button id="zcodeLaunch" disabled>检查中</button></div>
- <div class="btns"><button class="primary" id="apply">保存成员</button></div>`);
+ <div class="section line"><div class="grow"><b>ZCode</b><div class="note" id="zcodeHint">${extension?tr('插件在线'):tr('检查状态中…')}</div></div><button id="zcodeLaunch" disabled>${tr('检查中')}</button></div>
+ <div class="btns"><button class="primary" id="apply">${tr('保存成员')}</button></div>`);
  const readProjects=choices($('members'),g.members,g.agent_bindings);
  for(const btn of $('members').querySelectorAll('.retry')){
    btn.onclick=async()=>{
@@ -1024,58 +1041,58 @@ function manage(){
  for(const [suffix,side] of [['Zc','zcode'],['Cx','codex']]){
    $('rebind'+suffix).onclick=()=>{$('sheet').close();openWizard('rebind',side);};
    if($('unbind'+suffix))action('unbind'+suffix,async()=>{
-     if(!confirm('移除该成员并取消尚未投递的任务？原生会话会保留。'))return;
+     if(!confirm(tr('移除该成员并取消尚未投递的任务？原生会话会保留。')))return;
      await api('/v1/groups/'+g.group_id+'/unbind',{side,revision:g.revision});await done();
    });
  }
  action('apply',async()=>{await api('/panel-members',{group_id:g.group_id,revision:g.revision,ids:checked($('members')),agent_projects:readProjects()});await done();});
  const btn=$('zcodeLaunch'),z=$('zcodeHint');
- api('/v1/zcode/state').then(r=>{btn.disabled=r.running;btn.textContent=r.running?'运行中':'启动 ZCode';z.textContent=r.extension?'插件在线':r.running?'插件未连接':'未运行';}).catch(e=>z.textContent=e.message);
- action('zcodeLaunch',async()=>{const r=await api('/v1/zcode/launch',{});z.textContent=r.launched?'已发出启动命令':r.reason;});
+ api('/v1/zcode/state').then(r=>{btn.disabled=r.running;btn.textContent=r.running?tr('运行中'):tr('启动 ZCode');z.textContent=r.extension?tr('插件在线'):r.running?tr('插件未连接'):tr('未运行');}).catch(e=>z.textContent=e.message);
+ action('zcodeLaunch',async()=>{const r=await api('/v1/zcode/launch',{});z.textContent=r.launched?tr('已发出启动命令'):panelStatus(r.reason);});
 }
 $('manage').onclick=$('faces').onclick=manage;
 
 function fillSelect(sel, items, noneText) {
   sel.replaceChildren();
-  if (!items.length) { const o = document.createElement('option'); o.value = ''; o.textContent = noneText || '（无）'; sel.appendChild(o); sel.disabled = true; return; }
+  if (!items.length) { const o = document.createElement('option'); o.value = ''; o.textContent = noneText || tr('（无）'); sel.appendChild(o); sel.disabled = true; return; }
   sel.disabled = false;
   for (const it of items) { const o = document.createElement('option'); o.value = it.value; o.textContent = it.label; if(typeof it.workspace==='string')o.dataset.workspace=it.workspace; sel.appendChild(o); }
 }
 async function loadZcSessionsInto(sel, after) {
   try {
     const z = await (await fetch('/panel-zcode-sessions')).json();
-    fillSelect(sel, (z.sessions || []).map(s => ({ value: s.session_id, workspace:s.workspace, label: `${s.title} (${s.status})` })), '（没有可用的 ZCode 会话）');
-  } catch { fillSelect(sel, [], '（无法列出 ZCode 会话）'); }
+    fillSelect(sel, (z.sessions || []).map(s => ({ value: s.session_id, workspace:s.workspace, label: `${s.title} (${s.status})` })), tr('（没有可用的 ZCode 会话）'));
+  } catch { fillSelect(sel, [], tr('（无法列出 ZCode 会话）')); }
   if (after) after();
 }
 async function loadCxSessionsInto(sel, after) {
   try {
     const response = await fetch('/panel-codex-sessions');
     const c = await response.json();
-    if (!response.ok || c.error) throw new Error(c.error || `HTTP ${response.status}`);
+    if (!response.ok || c.error) throw new Error(panelStatus(c.error) || `HTTP ${response.status}`);
     const sessions = c.sessions || [];
-    fillSelect(sel, sessions.map(t => ({ value: t.session_id ?? t.thread_id ?? t.id, workspace:t.workspace, label: (t.title ?? t.session_id ?? '').slice(0, 60) })), '（没有可用的 Codex 会话）');
-  } catch (error) { fillSelect(sel, [], '（无法列出 Codex 会话：' + error.message + '）'); }
+    fillSelect(sel, sessions.map(t => ({ value: t.session_id ?? t.thread_id ?? t.id, workspace:t.workspace, label: (t.title ?? t.session_id ?? '').slice(0, 60) })), tr('（没有可用的 Codex 会话）'));
+  } catch (error) { fillSelect(sel, [], tr('（无法列出 Codex 会话：') + error.message + tr('）')); }
   if (after) after();
 }
 async function loadZcProjectsInto(sel, after) {
   try {
     const response = await fetch('/panel-zcode-projects');
     const c = await response.json();
-    if (!response.ok || c.error) throw new Error(c.error || `HTTP ${response.status}`);
+    if (!response.ok || c.error) throw new Error(panelStatus(c.error) || `HTTP ${response.status}`);
     const projects = c.projects || [];
-    fillSelect(sel, projects.map(p => ({ value: JSON.stringify(p.project ?? p), label: (p.title ?? p.project?.projectId ?? '?') })), '（ZCode 无项目或扩展离线）');
-  } catch (error) { fillSelect(sel, [], '（无法列出 ZCode 项目：' + error.message + '）'); }
+    fillSelect(sel, projects.map(p => ({ value: JSON.stringify(p.project ?? p), label: (p.title ?? p.project?.projectId ?? '?') })), tr('（ZCode 无项目或扩展离线）'));
+  } catch (error) { fillSelect(sel, [], tr('（无法列出 ZCode 项目：') + error.message + tr('）')); }
   if (after) after();
 }
 async function loadCxProjectsInto(sel, after) {
   try {
     const response = await fetch('/panel-codex-projects');
     const c = await response.json();
-    if (!response.ok || c.error) throw new Error(c.error || `HTTP ${response.status}`);
+    if (!response.ok || c.error) throw new Error(panelStatus(c.error) || `HTTP ${response.status}`);
     const projects = c.projects || [];
-    fillSelect(sel, projects.map(p => ({ value: p.project_id, label: (p.name ?? p.project_id) + (p.path ? ' · ' + p.path.slice(0, 46) : '') })), '（Codex 无项目）');
-  } catch (error) { fillSelect(sel, [], '（无法列出 Codex 项目：' + error.message + '）'); }
+    fillSelect(sel, projects.map(p => ({ value: p.project_id, label: (p.name ?? p.project_id) + (p.path ? ' · ' + p.path.slice(0, 46) : '') })), tr('（Codex 无项目）'));
+  } catch (error) { fillSelect(sel, [], tr('（无法列出 Codex 项目：') + error.message + tr('）')); }
   if (after) after();
 }
 function loadDraft(key) { try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch { return null; } }
@@ -1109,26 +1126,26 @@ async function createZcSession(projectJson, promptText) {
   const key = opDraftKey('zc-create');
   const r = await (await fetch('/panel-zcode-create', { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ project: JSON.parse(projectJson), prompt: promptText, idempotency_key: key }) })).json();
-  if (r.error) throw new Error('ZCode 新建失败：' + r.error);
+  if (r.error) throw new Error(tr('ZCode 新建失败：') + panelStatus(r.error));
   if (r.state === 'timeout') {
     for (let i = 0; i < 20; i++) {
       await new Promise(ok => setTimeout(ok, 1500));
       const o = await (await fetch('/v1/extension/op/' + r.op_id)).json();
       const sid = o.result?.session?.sessionId ?? o.result?.sessionId ?? null;
       if (o.state === 'done' && sid) return {session:sid,workspace:o.result?.session?.workspacePath ?? o.result?.workspace};
-      if (o.state === 'failed') throw new Error('ZCode 新建失败：' + (o.error ?? '?'));
+      if (o.state === 'failed') throw new Error(tr('ZCode 新建失败：') + (panelStatus(o.error) ?? '?'));
     }
-    throw new Error('ZCode 新建超时（op ' + r.op_id + '，稍后重试将复用同一操作不重复创建）');
+    throw new Error(tr('ZCode 新建超时（op ') + r.op_id + tr('，稍后重试将复用同一操作不重复创建）'));
   }
   const sid = r.created?.session?.sessionId ?? r.created?.sessionId ?? null;
-  if (!sid) throw new Error('ZCode 新建未返回会话 ID（状态 ' + (r.created?.state ?? '?') + '）');
+  if (!sid) throw new Error(tr('ZCode 新建未返回会话 ID（状态 ') + (r.created?.state ?? '?') + tr('）'));
   return {session:sid,workspace:r.created?.session?.workspacePath ?? r.created?.workspace};
 }
 async function createCxSession(projectId) {
   const key = opDraftKey('cx-create');
   const r = await (await fetch('/panel-codex-create', { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ project_id: projectId, prompt: window.__rebindGroup ? `[FoxHub] 换绑新建会话（群 ${window.__rebindGroup.name} group_id=${window.__rebindGroup.group_id}）。本会话即将绑定该群：请只确认就绪，等待经 FoxHub 投递的本群消息，勿主动读取任何消息。` : '[FoxHub] 群向导新建会话（待建群）：请只确认就绪，等待绑定与本群消息投递，勿主动读取任何消息。', idempotency_key: key }) })).json();
-  if (r.error) throw new Error('Codex 新建失败：' + r.error);
+  if (r.error) throw new Error(tr('Codex 新建失败：') + panelStatus(r.error));
   let creation = r.created ?? {};
   for (let i = 0; i < 20 && (!creation.session_id && (creation.state === 'creating' || creation.state === undefined)); i++) {
     await new Promise(ok => setTimeout(ok, 1500));
@@ -1137,10 +1154,10 @@ async function createCxSession(projectId) {
   }
   if (creation.state === 'failed') {
     clearOpDraftKey('cx-create');
-    throw new Error('Codex 新建失败：' + (creation.error ?? '?'));
+    throw new Error(tr('Codex 新建失败：') + (panelStatus(creation.error) ?? '?'));
   }
-  if (creation.state === 'unknown') throw new Error('Codex 新建结果未知（' + creation.request_id + '）——请勿重复新建，稍后用换绑绑定');
-  if (!creation.session_id) throw new Error('Codex 新建未就绪（状态 ' + (creation.state ?? '?') + '，稍后可用换绑绑定）');
+  if (creation.state === 'unknown') throw new Error(tr('Codex 新建结果未知（') + creation.request_id + tr('）——请勿重复新建，稍后用换绑绑定'));
+  if (!creation.session_id) throw new Error(tr('Codex 新建未就绪（状态 ') + (creation.state ?? '?') + tr('，稍后可用换绑绑定）'));
   return {session:creation.session_id,workspace:creation.workspace};
 
 }
@@ -1150,8 +1167,8 @@ function openWizard(mode,side){
  wizardMode=mode;rebindSide=side;wizardGroup=current();
  const create=mode==='create';
  $('wizard').style.display='flex';$('wStatus').textContent='';
- $('wTitle').textContent=create?'新建群聊':'绑定会话 · '+card(side).name;
- $('wCreate').textContent=create?'创建群聊':'保存绑定';
+ $('wTitle').textContent=create?tr('新建群聊'):tr('绑定会话 · ')+card(side).name;
+ $('wCreate').textContent=create?tr('创建群聊'):tr('保存绑定');
  $('wNameRow').hidden=$('wAgents').hidden=!create;
  $('wName').value=loadDraft('foxhub-wizard-last-name')||'';
  const d=create?loadDraft('foxhub-wizard-draft-'+$('wName').value):null;
@@ -1171,7 +1188,7 @@ function openWizard(mode,side){
      const elem=$(project?'w'+key+'Project':zc?'wZcSession':'wCxThread');
      const load=project?(zc?loadZcProjectsInto:loadCxProjectsInto):(zc?loadZcSessionsInto:loadCxSessionsInto);
      const prev=d?.[project?(zc?'zcProject':'cxProject'):(zc?'zcSession':'cxThread')];
-     fillSelect(elem,[],'加载中…');
+     fillSelect(elem,[],tr('加载中…'));
      load(elem,()=>{if(prev)elem.value=prev;});
    };
    sel.onchange();
@@ -1179,20 +1196,20 @@ function openWizard(mode,side){
  if(create)$('wName').focus();
 }
 $('newgrp').onclick=$('start').onclick=()=>{document.body.classList.remove('list');openWizard('create');};
-$('wCancel').onclick=()=>{$('wizard').style.display='none';document.querySelector('main').inert=false;$('sidebar').inert=false;};
+$('wCancel').onclick=()=>{$('wizard').style.display='none';document.querySelector('main').inert=false;$('sidebar').inert=false;uiLanguage.sync();};
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('wCancel').disabled)$('wCancel').click();});
 $('wCreate').onclick=async()=>{
  const status=$('wStatus');
  $('wCreate').disabled=$('wCancel').disabled=true;
  try{
-  status.textContent='正在保存…';
+  status.textContent=tr('正在保存…');
   const create=wizardMode==='create',zc=$('wZcMode').value,cx=$('wCxMode').value;
   const zcSession=$('wZcSession').value,cxThread=$('wCxThread').value,zcProject=$('wZcProject').value,cxProject=$('wCxProject').value;
   const zcWorkspace=$('wZcSession').selectedOptions[0]?.dataset.workspace,cxWorkspace=$('wCxThread').selectedOptions[0]?.dataset.workspace;
-  if((create||rebindSide==='zcode')&&((zc==='existing'&&!zcSession)||(zc==='new'&&!zcProject)))throw Error('请选择可用的 ZCode 会话或项目');
-  if((create||rebindSide==='codex')&&((cx==='existing'&&!cxThread)||(cx==='new'&&!cxProject)))throw Error('请选择可用的 Codex 会话或项目');
+  if((create||rebindSide==='zcode')&&((zc==='existing'&&!zcSession)||(zc==='new'&&!zcProject)))throw Error(tr('请选择可用的 ZCode 会话或项目'));
+  if((create||rebindSide==='codex')&&((cx==='existing'&&!cxThread)||(cx==='new'&&!cxProject)))throw Error(tr('请选择可用的 Codex 会话或项目'));
   if(create){
-    const name=$('wName').value.trim();if(!name)throw Error('请填群名');
+    const name=$('wName').value.trim();if(!name)throw Error(tr('请填群名'));
     const agents=checked($('wAgents')),agent_projects=wizardProjects();
     const d={...wizardDraft(name),agents,agent_projects,zcMode:zc,cxMode:cx,zcSession,zcProject,cxThread,cxProject};
     saveDraft('foxhub-wizard-last-name',name);saveWizardDraft(name,d);
@@ -1202,7 +1219,7 @@ $('wCreate').onclick=async()=>{
     if(zc==='omit')body.omit.push('zcode');else if(zc==='existing')body.zcode_session=zcSession;else body.zcode_project=JSON.parse(zcProject);
     if(cx==='omit')body.omit.push('codex');else if(cx==='existing')body.codex_thread=cxThread;else body.codex_project_id=cxProject;
     const r=await (await fetch('/v1/groups',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})).json();
-    if(r.error)throw Error(r.error);
+    if(r.error)throw Error(panelStatus(r.error));
     if(![r.group.zcode_binding,r.group.codex_binding].includes('creating')){clearWizardDraft(name);saveDraft('foxhub-wizard-last-name','');}
     $('wizard').style.display='none';document.querySelector('main').inert=false;$('sidebar').inert=false;$('search').value='';await refreshGroups(r.group.group_id);
   }else{
@@ -1213,7 +1230,7 @@ $('wCreate').onclick=async()=>{
     $('wizard').style.display='none';document.querySelector('main').inert=false;$('sidebar').inert=false;await refreshGroups();
   }
  }catch(e){status.textContent=e.message;await refreshGroups();if(wizardGroup&&current()?.group_id===wizardGroup.group_id)wizardGroup=current();}
- finally{$('wCreate').disabled=$('wCancel').disabled=false;}
+ finally{$('wCreate').disabled=$('wCancel').disabled=false;uiLanguage.sync();}
 };
 window.addEventListener('beforeunload',e=>{if([...drafts.values()].some(d=>d.text.trim()||d.files.length)){e.preventDefault();e.returnValue=true;}});
 function connectWindow(){
@@ -1223,7 +1240,7 @@ function connectWindow(){
  $('windowBar').hidden=false;
  for(const btn of $('windowBar').querySelectorAll('button')){
    btn.onclick=()=>{
-     if(btn.dataset.window==='close'&&[...drafts.values()].some(d=>d.text.trim()||d.files.length)&&!confirm('还有未发送的草稿，确认关闭？'))return;
+     if(btn.dataset.window==='close'&&[...drafts.values()].some(d=>d.text.trim()||d.files.length)&&!confirm(tr('还有未发送的草稿，确认关闭？')))return;
      host.postMessage(btn.dataset.window);
    };
  }
@@ -1231,7 +1248,7 @@ function connectWindow(){
    const max=e.data==='maximized';
    document.documentElement.classList.toggle('maximized',max);
    const btn=$('windowBar').querySelector('[data-window=max]');
-   btn.setAttribute('aria-label',btn.title=max?'还原':'最大化');
+   btn.setAttribute('aria-label',btn.title=max?tr('还原'):tr('最大化'));
    $('winShape').setAttribute('d',max?'M2 5h9v9H2zM5 5V2h9v9h-3':'M2.5 2.5h11v11h-11z');
  });
  for(const edge of ['n','s','e','w','ne','nw','se','sw']){
@@ -1241,5 +1258,25 @@ function connectWindow(){
    document.body.append(hit);
  }
 }
-connectWindow();
-void poll();
+// Refresh the visible chat in place. In particular, never reload a tab with unsent Files.
+const languageReady=uiLanguage.mount(()=>{
+ const pin=atEnd,top=feed.getBoundingClientRect().top;
+ const anchor=pin?null:[...$('messages').children].find(el=>el.id&&el.getBoundingClientRect().bottom>top);
+ const before=anchor?.getBoundingClientRect().top;
+ if(currentHint)$('hint').textContent=currentHint();
+ if(currentNote&&!$('listNote').hidden)$('listNote').textContent=currentNote();
+ delete $('uploads').dataset.keys;
+ renderSidebar();renderHead();
+ if(current()){
+   if(view?.loaded)paint(view.items);
+   resize();
+   if(pin)bottom();
+   else if(anchor&&$(anchor.id))feed.scrollTop+=$(anchor.id).getBoundingClientRect().top-before;
+ }else welcome();
+ if(document.documentElement.classList.contains('maximized')){
+   const btn=$('windowBar').querySelector('[data-window=max]');
+   btn.setAttribute('aria-label',btn.title=tr('还原'));
+ }
+});
+
+void languageReady.then(()=>{connectWindow();return poll();});

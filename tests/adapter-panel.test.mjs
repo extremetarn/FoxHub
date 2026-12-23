@@ -2,7 +2,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {runInNewContext} from 'node:vm';
+import { runPanel } from './panel-vm.mjs';
 
 const source=readFileSync(new URL('../panel/app.js',import.meta.url),'utf8');
 const section=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to));
@@ -27,7 +27,7 @@ function panel(cards=[],answer=false){
     location:{origin:'http://localhost'},connector:'agent.mjs',nodeExecutable:'node',
     refreshGroups:async()=>{},api:async(path,body)=>{calls.push([path,JSON.parse(JSON.stringify(body))]);return {};},
     confirm:message=>{asked.push(message);return answer;}};
-  const ui=runInNewContext(code,context);
+  const ui=runPanel(code,context);
   const select=(id,value)=>{$(id).value=value;$(id).onchange();};
   const save=async()=>{await $('saveCard').onclick();assert.equal($('error').textContent,'');return calls[0][1];};
   return {...ui,$,select,save,html:()=>$('content').innerHTML,calls,asked,context};

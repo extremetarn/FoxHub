@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, linkSync, mkdirSync, readdirSync, writeFileSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { runInNewContext } from 'node:vm';
+import { runPanel } from './panel-vm.mjs';
 import { fixture } from './fixture.mjs';
 import { cloneSource, networkProblem, remoteEnvironment, remoteLogin, remoteProfile } from '../git-remote.mjs';
 
@@ -17,7 +17,7 @@ test('Git filters count unique paths per type, preserve original indices and lim
   ];
   const staged=[{code:'M',path:'edit'},{code:'A',path:'gone'}];
   const filters={setAttribute(){}};
-  const ui=runInNewContext(parts('const filesSelected=','const button=')+
+  const ui=runPanel(parts('const filesSelected=','const button=')+
     parts('function renderFile(','function renderLocal(')+parts('const pickedFiles=','function syncSelection(')+
     'filesSelected.working=new Set(state.working.map(f=>f.path));'+
     'kind=>{activeKind=kind;renderFilters([...state.staged,...state.working]);return {html:renderFiles("working",state.working),paths:pickedFiles("working").map(f=>f.path)}}',
@@ -41,7 +41,7 @@ test('automatic selection skips possible secrets and partial edits, respects exc
     {path:'local/server.key',code:'?'},{path:'new',code:'?'},{path:'old',code:'D'},{path:'submodule',blocked:true}
   ]};
   const repo={id:'one'};
-  const draw=runInNewContext(src.slice(src.indexOf('const filesSelected='),src.indexOf('const messages='))+
+  const draw=runPanel(src.slice(src.indexOf('const filesSelected='),src.indexOf('const messages='))+
     'autoStage=true;exclusions.set(selectionKey(),new Set(["skip"]));'+
     '()=>{resetSelection();return commitFiles().map(f=>f.path)}',{state,repo});
   assert.deepEqual([...draw()],['partial','new','old']);
@@ -60,7 +60,7 @@ test('the panel allows writing the message at review, gates push separately and 
     return elements.get(id);
   };
   const state={staged:[{}],head:'current',push:{name:'origin/main',ahead:0,behind:0}};
-  const draw=runInNewContext(parts('const filesSelected=','const messages=')+parts('const button=','const pressed=')+parts('function controls(','async function call(')+
+  const draw=runPanel(parts('const filesSelected=','const messages=')+parts('const button=','const pressed=')+parts('function controls(','async function call(')+
     parts('function renderDrafts(','async function checkDrafts(')+parts('function editMessage(','$(\'gitMessage\').oninput=')+
     '(drafts,edit)=>{renderDrafts(drafts);if(edit!==undefined)editMessage(edit);controls();}',
     {$,state,messages:new Map(),repo:{id:'repo'},card:name=>({name}),filters:{},list:{},busy:false,paired:true});
@@ -637,7 +637,7 @@ test('remote auth modes are scoped to the intended HTTPS provider and interactiv
 
 test('pasted clone commands only supply the source and optional branch',()=>{
   const src=readFileSync(join(import.meta.dirname,'../panel/git.js'),'utf8');
-  const parse=runInNewContext(src.slice(src.indexOf('function cloneInput('),src.indexOf('const cloneName='))+'cloneInput');
+  const parse=runPanel(src.slice(src.indexOf('function cloneInput('),src.indexOf('const cloneName='))+'cloneInput');
   const url='https://gitlab.com/owner/project.git';
   assert.equal(parse(url).url,url);
   assert.equal(parse('git clone '+url).url,url);

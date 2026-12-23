@@ -66,7 +66,7 @@ static class Program {
     Log("FoxHub.exe starting");
     ApplicationConfiguration.Initialize();
     var form = new HubWindow {
-      Text = "FoxHub · 群聊",
+      Text = "FoxHub",
       Width = 1160, Height = 800, MinimumSize = new Size(420,520),
       StartPosition = FormStartPosition.CenterScreen,
       Icon = TryIcon(),
@@ -79,6 +79,7 @@ static class Program {
     var web = new Microsoft.Web.WebView2.WinForms.WebView2 {
       Dock = DockStyle.Fill,
       CreationProperties = new Microsoft.Web.WebView2.WinForms.CoreWebView2CreationProperties {
+        Language = System.Globalization.CultureInfo.CurrentUICulture.Name,
         UserDataFolder = Path.Combine(StateDir, "desktop.WebView2")
       },
     };
@@ -100,6 +101,10 @@ static class Program {
           if (form.IsDisposed) return;
           var core = web.CoreWebView2;
           core.Settings.IsNonClientRegionSupportEnabled = true;
+          core.DocumentTitleChanged += (_,_) => {
+            if (!form.IsDisposed && core.Source == PanelUrl && core.DocumentTitle.StartsWith("FoxHub"))
+              form.Text = core.DocumentTitle;
+          };
           // Pair only the local panel's Git request. The credential is never part of the
           // page URL, the general panel API, or a message visible to page scripts.
           var gitList = Origin+"/panel-git/list";

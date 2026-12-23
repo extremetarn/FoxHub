@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
+import { runPanel } from './panel-vm.mjs';
 
 const source=readFileSync(new URL('../panel/app.js',import.meta.url),'utf8');
 const panelCode=source.slice(source.indexOf('const esc='),source.indexOf('const paths='))+
@@ -18,7 +18,7 @@ function panel(clipboard){
     if(tag)return controls[id]={value:tag.match(/value="([^"]*)"/)?.[1]??'',checked:tag.includes(' checked'),maxLength:Number(tag.match(/maxlength="(\d+)"/)?.[1])};
   }
   const calls=[];
-  const ui=runInNewContext(panelCode,{
+  const ui=runPanel(panelCode,{
     $,document:{querySelectorAll:()=>[]},navigator:{clipboard},cards:[],avatar:()=>'',icon:()=>'',projectEditor:()=>{},projectSources:{native:'原生项目'},
     refreshGroups:async()=>{},api:async(path,body)=>{calls.push([path,JSON.parse(JSON.stringify(body))]);return {};}
   });

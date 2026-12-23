@@ -9,7 +9,7 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import http from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
-import { runInNewContext } from 'node:vm';
+import { runPanel } from './panel-vm.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { fixture } from './fixture.mjs';
 
@@ -514,7 +514,7 @@ test('the panel names a rejected ZCode delivery by what the hub will still do ab
     const source=await (await fetch(f.url+'/panel-app.js')).text();
     const from=source.indexOf('const states='),to=source.indexOf('function routeLabel(m){');
     assert.ok(from>0&&to>from);
-    const render=runInNewContext(source.slice(from,to)+'\nreceipts',{esc:String,icon:()=>'[check]',nameOf:id=>id,extension:true});
+    const render=runPanel(source.slice(from,to)+'\nreceipts',{esc:String,icon:()=>'[check]',nameOf:id=>id,extension:true});
     const html=d=>render({sender:'codex',acked_by:[],deliveries:[d]});
     const bad=/class="receipt bad"/,quiet=/class="receipt "/;
     let markup=html({role:'zcode',state:'rejected',retry:'scheduled',transport:'extension:none',error:'EXT:admission=rejected reason=initial_execution_was_not_admitted'});
