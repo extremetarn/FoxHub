@@ -27,7 +27,8 @@ export function remoteProfile(source) {
   }
   if (!host) return {protocol:'other',name:'Git'};
   const [name,key,mode]=providers.get(host) ||
-    (/^[a-z0-9-]+\.visualstudio\.com$/.test(host)?providers.get('dev.azure.com'):['Git 服务']);
+    (/^[a-z0-9-]+\.visualstudio\.com$/.test(host)?providers.get('dev.azure.com'):
+      /(^|\.)coding\.net$/.test(host)?['腾讯 CODING']:['Git 服务']);
   return {protocol,name,key,mode,matchUrl};
 }
 
@@ -70,11 +71,19 @@ export function remoteEnvironment(env,profile,interactive) {
   if (name==='Azure DevOps') env.GCM_AZREPOS_CREDENTIALTYPE='oauth';
 }
 
-export function networkProblem(err,profile) {
+export function networkProblem(err,profile,phase) {
   const {name,protocol,key}=profile;
+  if (/unable to update url base from redirection/i.test(err))
+    return '地址跳转到了其他页面。请从平台的「克隆」按钮复制仓库地址，并检查是否需要单点登录。';
+  if (/proxy authentication required|returned error: 407|CONNECT tunnel failed, response 407/i.test(err))
+    return '网络代理要求登录。请先完成代理认证，再连接 Git 服务。';
+  if (/proxy CONNECT aborted|CONNECT tunnel failed|could not resolve proxy|failed to connect .* over proxy/i.test(err))
+    return '无法通过代理连接 Git 服务。请检查代理地址、运行状态和代理认证。';
+  if (/operation too slow|operation timed out/i.test(err))
+    return 'Git 网络传输超时，请检查服务器、网络和代理。'+(phase==='push'?'推送结果待核实，请先检查远端。':'');
   if (/host key verification failed|remote host identification has changed|no .*host key is known/i.test(err))
     return 'SSH 主机密钥未验证或已变更。请在本机核对服务器指纹，或改用 HTTPS。';
-  if (/could not resolve host|could not resolve hostname|could not resolve proxy|failed to connect|connection (?:timed out|refused|reset)|unable to access.*timeout/i.test(err))
+  if (/could not resolve host|failed to connect|connection (?:timed out|refused|reset)|unable to access.*timeout/i.test(err))
     return '未能连接 Git 服务，请检查地址、网络和代理后重试。';
   if (/ssl certificate|certificate verify failed|schannel:|server certificate verification/i.test(err))
     return '无法验证 Git 服务器的 TLS 证书，请核对地址、证书和本机信任设置。';
@@ -82,16 +91,20 @@ export function networkProblem(err,profile) {
     return name+' 登录已取消，可以重新发起。';
   if (/permission denied \(publickey|could not read from remote repository/i.test(err)&&protocol==='ssh')
     return name+' 的 SSH 认证未通过，请检查本机 ssh-agent、公钥和仓库权限，或使用 HTTPS 克隆。';
+  if (/remote branch .* not found in upstream|couldn't find remote ref/i.test(err))
+    return '找不到指定分支或标签。请核对名称和大小写，或移除分支参数以克隆默认分支。';
   if (/returned error: 403|forbidden|access denied to|write access to repository|not allowed to push/i.test(err))
     return name+' 拒绝了访问，请确认账号的仓库权限、组织授权和分支保护设置。';
   if (/repository .*not found|repository not found|does not exist|returned error: 404/i.test(err))
     return '找不到仓库。请检查地址、登录状态和当前账号对私有仓库的访问权限。';
-  if (/requires a desktop session|cannot show prompt/i.test(err))
+  if (/requires a desktop session|cannot show prompt|cannot prompt because terminal prompts have been disabled/i.test(err))
     return name+' 无法显示登录窗口。请在桌面会话中运行 FoxHub，并检查系统凭据窗口设置。';
+  if (protocol==='https'&&/authentication failed|HTTP Basic: Access denied/i.test(err))
+    return name+' 未接受当前凭据。请重新登录，或检查'+(name==='阿里云 Codeup'?'克隆账号、HTTPS 密码':'用户名、令牌有效期')+'和仓库权限。';
   if (/authentication failed|terminal prompts disabled|could not read (?:username|password)|cannot prompt|returned error: 401|interaction.*disabled|credential-manager.*not a git command/i.test(err)) {
     if (protocol==='http') return 'HTTP 不支持安全登录，请换用 HTTPS 或 SSH 克隆地址。';
     if (protocol==='https') return name+' 认证未完成。请检查 Git Credential Manager 安装和凭据助手配置，'+
-      (key?'重试后在系统浏览器中授权。':'重试后在系统凭据窗口使用用户名和个人访问令牌。');
+      (key?'重试后在系统浏览器中授权。':name==='阿里云 Codeup'?'重试后在系统凭据窗口使用克隆账号和 HTTPS 密码。':'重试后在系统凭据窗口使用用户名和个人访问令牌。');
   }
   if (/no space left|disk full|unable to create file|unable to checkout|checkout failed|could not create work tree/i.test(err))
     return '无法写入克隆目录，请检查磁盘空间、路径长度及文件夹权限。';

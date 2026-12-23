@@ -27,7 +27,7 @@ function gitError(e, network) {
   if (e.killed) fail(504, 'Git 操作超时，结果待核实。请先刷新状态再操作。');
   if (e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') fail(413, 'Git 输出过大，请在本地 Git 中查看。');
   const err = String(e.stderr || '');
-  const problem=network&&networkProblem(err,network.profile);
+  const problem=network&&networkProblem(err,network.profile,network.phase);
   if (problem) fail(502,problem);
   if (/index\.lock|cannot lock ref/i.test(err)) fail(409, 'Git 正在被其他进程使用，请稍后刷新。');
   if (/unknown (?:option|switch)|unrecognized argument/i.test(err)) fail(422,'本机 Git 不支持此操作，请安装较新版本的 Git。');
@@ -61,6 +61,10 @@ async function git(root, args, { input, timeout = 20000, network = false, allow 
   if (network) {
     const {job,phase,profile}=network;
     remoteEnvironment(env,profile,!!job);
+    // Curl measures an active transfer, excluding time spent in the
+    // credential helper. A silent server must not use the whole MFA window.
+    if (profile.protocol==='http'||profile.protocol==='https')
+      prefix.push('-c','http.lowSpeedLimit=1','-c','http.lowSpeedTime=60');
     if (job&&profile.protocol==='https') {
       // An installed but unconfigured GCM can serve this command. Respect
       // existing helpers (including URL-specific enterprise configuration).
@@ -154,6 +158,11 @@ async function repository(path) {
 // a complete, verified worktree and never clean up a path provided by the user.
 async function cloneRepository(body,job,check,bind,busy) {
   const source=cloneSource(body.url),profile=remoteProfile(source);
+  const branch=body.branch;
+  if (branch!==undefined&&(typeof branch!=='string'||branch.length>255||
+      !/^[\p{L}\p{N}_][\p{L}\p{N}\p{M}._+/-]*$/u.test(branch)||
+      /\/[./]|\.\.|\.lock(?:\/|$)|[./]$/.test(branch)))
+    fail(400,'分支或标签名无效，请核对克隆地址。');
   const parent=await directory(body.parent);
   const name=body.name;
   if (typeof name!=='string'||!name||name.length>180||name!==name.trim()||
@@ -173,7 +182,8 @@ async function cloneRepository(body,job,check,bind,busy) {
     }
     check();
     temp=await mkdtemp(join(parent,'.foxhub-clone-'));
-    await git(temp,['clone','--no-local','--no-recurse-submodules','--progress','--',source,'.'],
+    await git(temp,['clone','--no-local','--no-recurse-submodules','--progress',
+      ...(branch?['--branch='+branch]:[]),'--',source,'.'],
       {network:{job,profile,phase:'clone'}});
     job.info={text:'正在检查工作区…',cancel:true};
     await repository(temp);

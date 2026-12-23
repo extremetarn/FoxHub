@@ -329,6 +329,18 @@
    b.onclick=()=>browse(input,b.title);
  }
  let pendingClone;
+ // Some providers copy a whole command. Extract just its URL and optional
+ // branch as data. Never forward a command line or arbitrary Git options.
+ function cloneInput(value){
+   const text=value.trim();
+   if(!/^git\s+clone(?:\s|$)/i.test(text))return {url:text};
+   const match=/^git\s+clone\s+(?:(?:-b\s+|--branch(?:\s+|=))(["']?)([\p{L}\p{N}_][\p{L}\p{N}\p{M}._+/-]*)\1\s+)?(?:--\s+)?(?:"([^"]+)"|'([^']+)'|([^\s"';&|<>$\x60()]+))$/iu.exec(text);
+   if(!match)return null;
+   const url=match[3]||match[4]||match[5];
+   if(!/^(?:https?:\/\/|ssh:\/\/|git@|[a-z]:[\\/]|\/)/i.test(url))return null;
+   return {url,branch:match[2]};
+ }
+ const cloneName=url=>url.replace(/[\\/]+$/,'').split(/[\\/:]/).at(-1).replace(/\.git$/i,'');
  function cloneHint(value){
    if (/^(?:git@|ssh:\/\/)/i.test(value)) return 'SSH 使用本机密钥。请先核对主机指纹并解锁私钥，也可改用 HTTPS。';
    if (/^http:\/\//i.test(value)) return 'HTTP 仅用于无需认证的仓库。登录请改用 HTTPS。';
@@ -337,7 +349,9 @@
      try{host=new URL(value).hostname;}catch{return '请填写完整的 HTTPS 克隆地址。';}
      const provider={'github.com':'GitHub','gitlab.com':'GitLab','bitbucket.org':'Bitbucket','dev.azure.com':'Azure DevOps'}[host];
      if(provider||host.endsWith('.visualstudio.com'))return (provider||'Azure DevOps')+' 需要登录时，Git 凭据管理器会启动浏览器或系统授权。完成后自动继续。';
-     return (host==='gitee.com'?'Gitee':host==='gitcode.com'?'GitCode':host==='codeup.aliyun.com'?'阿里云 Codeup':'自建平台')+' 使用本机 Git 认证。需要令牌时请在系统凭据窗口输入，切勿拼入地址。';
+     if(host==='codeup.aliyun.com')return '阿里云 Codeup 请在系统凭据窗口输入克隆账号和「个人设置」中的 HTTPS 密码。';
+     const service=host==='gitee.com'?'Gitee':host==='gitcode.com'?'GitCode':/(^|\.)coding\.net$/.test(host)?'腾讯 CODING':'自建平台';
+     return service+' 使用本机 Git 认证。需要令牌时请在系统凭据窗口输入，切勿拼入地址。';
    }
    return '支持 HTTPS、SSH 和本地仓库。请使用可信地址，不要在地址中附带密码或令牌。';
  }
@@ -345,7 +359,7 @@
    if(!paired||busy)return;
    const id=group.group_id;
    const last=pendingClone?.id===id?pendingClone:null;
-   const html='<div class="gitCloneFields"><label for="gitSource">仓库地址</label>'+
+   const html='<div class="gitCloneFields"><label for="gitSource">仓库地址或 git clone 命令</label>'+
      pathField('gitSource','https://github.com/owner/repo.git','选择本地源仓库')+
      '<p id="gitAuthHint" role="status"></p><label for="gitParent">保存到</label>'+
      pathField('gitParent','选择保存位置或粘贴目录路径','选择保存位置')+
@@ -354,16 +368,18 @@
    const accepted=await ask('克隆到「'+group.name+'」',html,'克隆并关联',()=>{
      const source=$('gitSource'),parent=$('gitParent'),folder=$('gitFolder');
      enableBrowse(source);enableBrowse(parent);
-     source.value=last?.url||'';
+     source.value=last?.source||'';
      parent.value=last?.parent||loadDraft('foxhub-clone-parent-'+id)||repo?.root.replace(/[^\\/]+$/,'')||'';
      folder.value=last?.name||'';
-     let custom=!!last;
+     let custom=!!last&&last.name!==cloneName(cloneInput(last.source).url);
      const update=()=>{
-       const url=source.value.trim(),dir=parent.value.trim().replace(/^"(.*)"$/,'$1');
+       const parsed=cloneInput(source.value),url=parsed?.url||'',dir=parent.value.trim().replace(/^"(.*)"$/,'$1');
        const unsafe=/^https?:\/\/[^/]*@/i.test(url)&&!/^https:\/\/[\w.-]+@dev\.azure\.com\//i.test(url);
        const secret=unsafe||/^(?:https?|ssh):\/\/.*[?#]|^ssh:\/\/[^/]*:[^/]*@/i.test(url);
-       if(!custom)folder.value=secret?'':url.replace(/[\\/]+$/,'').split(/[\\/:]/).at(-1).replace(/\.git$/i,'');
-       $('gitAuthHint').textContent=secret?'请移除地址中的账号、密码、令牌和查询参数。':cloneHint(url);
+       if(!custom)folder.value=secret?'':cloneName(url);
+       $('gitAuthHint').textContent=!parsed?'仅支持 git clone 地址，可在地址前加 -b 分支名。保存位置请在下方选择。':
+         secret?'请移除地址中的账号、密码、令牌和查询参数。':
+         (parsed.branch?'分支或标签「'+shownPath(parsed.branch)+'」。':'')+cloneHint(url);
        const name=folder.value.trim();
        $('gitClonePath').textContent=dir&&name?dir.replace(/[\\/]+$/,'')+(dir.includes('\\')?'\\':'/')+name:'';
        button('gitOK',!!url&&!!dir&&!!name&&!secret&&!/[\\/:*?"<>|]/.test(name));
@@ -373,10 +389,12 @@
      update();source.focus();
    });
    if(!accepted){pendingClone=null;return;}
-   const url=$('gitSource').value.trim(),parent=$('gitParent').value.trim().replace(/^"(.*)"$/,'$1'),name=$('gitFolder').value.trim();
-   pendingClone={id,url,parent,name};
+   const source=$('gitSource').value.trim(),parent=$('gitParent').value.trim().replace(/^"(.*)"$/,'$1'),name=$('gitFolder').value.trim();
+   const parsed=cloneInput(source);
+   if(!parsed)return;
+   pendingClone={id,source,parent,name};
    await perform('正在准备克隆…',async()=>{
-     const {repo:added}=await call('clone',{url,parent,name});
+     const {repo:added}=await call('clone',{...parsed,parent,name});
      pendingClone=null;saveDraft('foxhub-clone-parent-'+id,parent);
      repos=(await call('list')).repos;await loadRepo(added.id);
      return '已克隆并关联 '+name+'。';

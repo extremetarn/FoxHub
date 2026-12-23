@@ -635,6 +635,63 @@ test('remote auth modes are scoped to the intended HTTPS provider and interactiv
   }
 });
 
+test('pasted clone commands only supply the source and optional branch',()=>{
+  const src=readFileSync(join(import.meta.dirname,'../panel/git.js'),'utf8');
+  const parse=runInNewContext(src.slice(src.indexOf('function cloneInput('),src.indexOf('const cloneName='))+'cloneInput');
+  const url='https://gitlab.com/owner/project.git';
+  assert.equal(parse(url).url,url);
+  assert.equal(parse('git clone '+url).url,url);
+  assert.equal(parse('git clone --branch="dev/功能" '+url).branch,'dev/功能');
+  assert.equal(parse('git clone -b main git@github.com:owner/project.git').branch,'main');
+  assert.equal(parse('git clone --branch next -- "/local repo"').url,'/local repo');
+  for(const text of ['git clone --config core.x=true '+url,'git clone --recurse-submodules '+url,
+    'git clone '+url+' destination','git clone '+url+' && echo test','git clone -b -option '+url,
+    'git clone ext::bad','git clone '+url+';echo','git clone --upload-pack=x '+url])assert.equal(parse(text),null);
+  assert.throws(()=>cloneSource(parse('git clone https://user:secret@example.invalid/a').url),e=>e.status===400);
+});
+
+test('Git network diagnostics distinguish login, proxy, redirect and stalled connections without echoing secrets',()=>{
+  const https=remoteProfile('https://github.com/a/b');
+  const cases=[
+    ['fatal: unable to update url base from redirection:\n asked for: example\n redirect: login',/克隆/],
+    ['remote: Proxy Authentication Required\nfatal: unable to access: The requested URL returned error: 407',/代理要求登录/],
+    ['fatal: unable to access: Proxy CONNECT aborted',/代理/],
+    ['fatal: Cannot prompt because terminal prompts have been disabled.',/登录窗口/],
+    ['fatal: could not read Username for example: terminal prompts disabled',/凭据助手/],
+    ['fatal: Operation too slow. Less than 1 bytes/sec transferred the last 60 seconds',/网络传输超时/],
+    ['remote: HTTP Basic: Access denied\nfatal: Authentication failed for example',/未接受当前凭据/],
+    ['fatal: unable to access: The requested URL returned error: 403',/仓库权限/],
+    ['fatal: repository example not found',/登录状态/],
+    ['fatal: Remote branch wrong not found in upstream origin',/分支或标签/]
+  ];
+  for(const [err,re] of cases){
+    const message=networkProblem(err+'\nhttps://private@example.invalid',https);
+    assert.match(message,re);
+    assert.doesNotMatch(message,/private|example\.invalid|已清除/);
+  }
+  assert.match(networkProblem('Operation too slow.',https,'push'),/推送结果待核实/);
+  assert.doesNotMatch(networkProblem('Authentication failed',https),/安装/);
+  assert.match(networkProblem('Authentication failed',remoteProfile('https://codeup.aliyun.com/a/b')),/HTTPS 密码/);
+  assert.equal(remoteProfile('https://team.coding.net/a/b').name,'腾讯 CODING');
+  assert.equal(remoteProfile('https://othercoding.net/a/b').name,'Git 服务');
+});
+
+test('a clone selects the requested branch, rejecting invalid and missing refs without creating a link',async t=>{
+  const {f,root,git,write,request}=await setup(t);
+  write('a.txt','source\n');git('add','a.txt');git('commit','-m','main');
+  git('branch','dev/next');
+  const clone={url:root,parent:f.dir,name:'checkout',request_id:crypto.randomUUID()};
+  for(const branch of ['--config=x','@{-1}','..','a//b','a/.b','dev.lock','a b',42,null])
+    await request('clone',{...clone,branch},400);
+  const missing=await request('clone',{...clone,branch:'missing'},502);
+  assert.match(missing.error,/分支或标签/);
+  assert.equal(existsSync(join(f.dir,clone.name)),false);
+  assert.deepEqual((await request('list')).repos,[]);
+  const {repo}=await request('clone',{...clone,branch:'dev/next'});
+  assert.equal(run(repo.root,'branch','--show-current'),'dev/next');
+  assert.equal(run(repo.root,'rev-parse','HEAD'),git('rev-parse','dev/next'));
+});
+
 test('clone publishes and links only the new worktree, excludes other groups and never overwrites a directory',async t=>{
   const {f,root,git,write,request}=await setup(t);
   write('a.txt','source\n');git('add','a.txt');git('commit','-m','sample');
