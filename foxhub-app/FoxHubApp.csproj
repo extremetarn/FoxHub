@@ -6,7 +6,7 @@
     <Nullable>disable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>FoxHub</AssemblyName>
-    <Version>0.6.1</Version>
+    <Version>0.6.2</Version>
     <Authors>FoxHub Contributors</Authors>
     <Company>FoxHub Contributors</Company>
     <PackageLicenseExpression>AGPL-3.0-only</PackageLicenseExpression>
