@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createAttachments, imageType, previewLimit } from './attachments.mjs';
 import { createCards } from './cards.mjs';
+import { registerGitPanel } from './git-panel.mjs';
 import { provisionRule, readRule, sessionInstructions } from './read-rule.mjs';
 import { manageDirectory } from './colleague-tools.mjs';
 import { execFile } from 'node:child_process';
@@ -187,12 +188,13 @@ function storeMessage(sender, body, fileIds, idempotencyKey, targetRole, targetI
 
 const routes = [];
 const route = (method, pattern, handler) => routes.push({ method, pattern, handler });
+const gitDrafts = registerGitPanel({ db, route, requireGroup, stateDir:STATE });
 
 function requireRule(id) {
   try { return provisionRule(STATE,id); }
   catch { fail(503,'助手未能认领「亮灯即读」，请检查该身份的 AGENTS.md 及其写入权限后重试'); }
 }
-const cards = createCards({db, fail, messageView, route, requireGroup, send:sendGroup, root:resolve(ROOT,'agent.mjs'), requireRule});
+const cards = createCards({db, fail, messageView, route, requireGroup, send:sendGroup, root:resolve(ROOT,'agent.mjs'), requireRule, gitDrafts});
 // Migrate existing cards, including built-ins. One damaged file must not
 // prevent the owner and other identities from connecting to fix the problem.
 for (const {id} of db.prepare("SELECT id FROM identities WHERE enabled=1 AND id!='owner'").all()) {
@@ -527,6 +529,11 @@ function sendGroup(role, m, q, body) {
   const senderRole = role === 'owner-panel' ? 'owner' : role;
   const idemKey = role.startsWith('agent-') && body.idempotency_key ? 'card:'+body.scope_session+':'+body.idempotency_key : body.idempotency_key ?? null;
   if (typeof body.body !== 'string' || !body.body.trim() || Buffer.byteLength(body.body) > 24000) fail(400, 'Invalid body');
+  if (isAgent && /^\/foxhub-commit(?:\s|$)/.test(body.body)) {
+    if (!cards.members(group).some(a=>a.id===role && a.target===body.scope_session)) fail(403,'当前会话未加入本群');
+    if (body.revision!==undefined && body.revision!==group.revision) fail(409,'群成员已变更，请重新核对。');
+    return gitDrafts.save(role,group,body);
+  }
   if (idemKey) {
     const prev = db.prepare('SELECT * FROM messages WHERE idempotency_key=?').get(idemKey);
     if (prev) {
@@ -631,7 +638,9 @@ route('GET', /^\/v1\/groups\/([0-9a-f-]{36})\/messages$/, (role, m, q) => {
     for(const {message_seq,...d} of data) index.get(message_seq).deliveries.push(deliveryView(d));
   }
   const items=[...index.values()];
-  return { messages: items, next_cursor: items.at(-1)?.seq ?? after, has_more: hasMore };
+  const hints = !group.archived && cards.members(group).some(a=>a.id===role && a.target===scope)
+    ? gitDrafts.hints(role,[group.group_id]) : {};
+  return { messages: items, next_cursor: items.at(-1)?.seq ?? after, has_more: hasMore, ...hints };
 });
 route('POST', /^\/v1\/groups\/([0-9a-f-]{36})\/messages\/(\d+)\/ack$/, (role, m, q) => {
   const group = requireGroup(m[1], true);
@@ -751,6 +760,7 @@ route('GET', /^\/v1\/status$/, (role, m, q) => {
     ? boundGroupIds(role,scope).map(gid=>cards.directory(role,gid)) : [];
   return {
     participant: role, peers:directories.flatMap(d=>d.colleagues.filter(c=>c.in_group).map(c=>c.id)), directories,
+    ...gitDrafts.hints(role,directories.map(d=>d.group_id)),
     card:cards.get(role), version: VERSION, read_rule:readRule,
     cdp: cdpHealthyCache,
     messages: scope ? unread.total : db.prepare('SELECT count(*) AS n FROM messages').get().n,
@@ -1084,6 +1094,7 @@ route('GET', /^\/panel-zcode-sessions$/, async (role, m, q) => {
   const sessions = rows.map(entry => ({
     session_id: entry.session_id ?? entry.sessionId ?? entry.session?.sessionId,
     title: entry.title ?? entry.session?.title ?? entry.sessionId ?? entry.session?.sessionId,
+    workspace: entry.session?.workspacePath ?? entry.workspacePath ?? entry.workspace ?? null,
     status: entry.status ?? entry.session?.status ?? 'unknown',
   })).filter(entry => entry.session_id);
   return { op_id: opId, sessions };
@@ -1147,7 +1158,8 @@ route('GET', /^\/v1\/messages$/, (role, m, q) => {
     : db.prepare(`SELECT msg.* FROM messages msg WHERE msg.seq>? AND (${visible}) ORDER BY msg.seq LIMIT ?`).all(after, ...filter.params, ...gids, limit + 1);
   const hasMore = rows.length > limit;
   const directories=role==='owner'||role==='owner-panel' ? [] : gids.map(gid=>cards.directory(role,gid));
-  return { messages: rows.slice(0, limit).map(messageView), next_cursor: rows.at(Math.min(limit, rows.length) - 1)?.seq ?? after, has_more: hasMore, scope_session: scope ?? null, directories, read_rule:readRule };
+  return { messages: rows.slice(0, limit).map(messageView), next_cursor: rows.at(Math.min(limit, rows.length) - 1)?.seq ?? after, has_more: hasMore, scope_session: scope ?? null, directories, read_rule:readRule,
+    ...gitDrafts.hints(role,directories.map(d=>d.group_id)) };
 });
 route('POST', /^\/v1\/messages\/(\d+)\/ack$/, (role, m, q) => {
   const scope = q.get('scope_session');
@@ -1242,9 +1254,9 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200,{'content-type':img.mime,'cache-control':'private, max-age=86400, immutable','x-content-type-options':'nosniff'});
       return res.end(img.bytes);
     }
-    if(req.method==='GET' && /^\/panel-(app\.js|style\.css|mark\.png|valley\.svg)$/.test(path)){
+    if(req.method==='GET' && /^\/panel-(app\.js|style\.css|git\.js|git\.css|mark\.png|valley\.svg)$/.test(path)){
       const name=path.slice(7);
-      res.writeHead(200,{'content-type':{'app.js':'text/javascript; charset=utf-8','style.css':'text/css','mark.png':'image/png','valley.svg':'image/svg+xml'}[name],'cache-control':'no-cache'});
+      res.writeHead(200,{'content-type':{'app.js':'text/javascript; charset=utf-8','git.js':'text/javascript; charset=utf-8','git.css':'text/css','style.css':'text/css','mark.png':'image/png','valley.svg':'image/svg+xml'}[name],'cache-control':'no-cache'});
       return createReadStream(resolve(ROOT,'panel',name)).pipe(res);
     }
     const rawRoutes = req.method === 'POST' && (url.pathname === '/v1/files' || url.pathname === '/panel-upload' || url.pathname === '/panel-upload-image');

@@ -180,9 +180,21 @@ In 0.5.1 and later, hover over a group in the list on the left and click its arc
 
 On Windows, FoxHub tries the configured `FOXHUB_CODEX_EXE`, then Microsoft Store installations, then the executable on PATH. If a batch stays `accepted`, check the receipt and look for `Codex inspect` in `http.log`. A read receipt alone cannot confirm that the Codex turn has finished.
 
+## Review Git changes in a group
+
+This feature is in the source tree. The 0.5.2 download predates it. Install a recent Git and make sure `git` works in your terminal.
+
+1. Open **Git → 关联仓库** in the group header and confirm the local repository root containing `.git`. A group can have several repositories. Unlinking one keeps its files and commits. Session workspaces are suggestions.
+2. Filter by **变更** (modified), **新增** (added), or **删除** (deleted). Click the same filter again to show all files. New files include untracked paths. A rename appears as a deletion and an addition. Click a file for a unified or side-by-side diff. Select all and **暂存所选** (stage selected) apply only to visible files. **已暂存** shows the version for the next commit and **工作区** shows unstaged edits.
+3. When agents finish a stage of work, they can [suggest a commit message](docs/agents.md#阶段收尾时填写提交说明). The panel fills an untouched field with the latest suggestion. Click the contributor’s name to compare drafts. Editing or clearing the message protects it from further automatic changes.
+4. Click **提交已暂存** as soon as you have staged changes. You can enter or edit the message at confirmation. Check the branch, author, line counts, and file list. **The commit includes everything already staged in the repository**, including changes staged in your IDE or terminal. Unstage anything you want to leave out. **提交历史** shows the last 60 commits with per-file diffs.
+5. **推送** shows the outgoing count from local tracking refs and stays disabled when in sync. **提交并推送** (commit and push) lets you review the staged files, destination, and any earlier outgoing commits together. FoxHub checks the remote before confirmation. If the push fails, the local commit remains. Check the branch and retry just the push. A branch without an upstream can be pushed by the same name if there is exactly one remote. Resolve diverged history, conflicts, and unfinished Git operations locally. FoxHub never force-pushes.
+
+The updated Windows app pairs automatically. In a browser, select `git-panel.key` from your local data directory (default `~/.foxhub/git-panel.key`) to pair for 30 days. Keep this file private. Git uses your local credentials, configuration, and hooks. Only link repositories you trust. Changes in a shared working tree cannot reliably identify which agent edited each file.
+
 ## Local data and privacy
 
-**Use FoxHub on a trusted, single-user computer.** It listens on `127.0.0.1`. Local processes that can reach the port can use the owner panel and its management APIs without signing in. Keep the port off your LAN and the public internet.
+**Use FoxHub on a trusted, single-user computer.** It listens on `127.0.0.1`. Local processes that can reach the port can use the general management APIs without signing in. The Git endpoints require local pairing and reject agent tokens. Processes with access to the data directory or Git itself retain their local privileges. Keep the port off your LAN and the public internet.
 
 - The database, message history, avatars, backgrounds, attachments, connection credentials, and logs live in `~/.foxhub/` by default. Self-registered connectors keep their keys in `~/.foxhub-agents/`. The browser may retain drafts and cached content.
 - Stop the service before backing up. Keep data folders, `connection.json`, MCP configurations, logs, and screenshots with real content private.

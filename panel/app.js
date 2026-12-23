@@ -3,6 +3,8 @@
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths={
+ branch:'M6 3v12m0 6a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm12-12a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm0 0c0 6-6 9-9 9',
+ refresh:'M20 11a8 8 0 1 0-2 6M20 4v7h-7',upload:'M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5',
  archive:'M3 4h18v5H3zM5 9v11h14V9M10 13h4',
  download:'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
  plus:'M5 12h14M12 5v14',x:'M6 6l12 12M18 6L6 18',menu:'M3 6h18M3 12h18M3 18h18',
@@ -196,6 +198,7 @@ function renderHead(){
  const g=current();
  $('composeBox').hidden=!g;
  $('manage').disabled=!g;
+ $('openGit').disabled=!g;
  renderPresence(g);
  $('gbName').textContent=g?.name??'群聊';
  $('gbInfo').textContent=g?`${g.members.length+1} 位成员${g.zcode_binding==='creating'||g.codex_binding==='creating'?' · 有会话等待绑定':''}${Object.values(g.agent_bindings||{}).some(p=>p.error)?' · 项目绑定失败':Object.values(g.agent_bindings||{}).some(p=>p.state==='creating')?' · 等待项目会话':''}`:'FoxHub';
@@ -1036,12 +1039,12 @@ function fillSelect(sel, items, noneText) {
   sel.replaceChildren();
   if (!items.length) { const o = document.createElement('option'); o.value = ''; o.textContent = noneText || '（无）'; sel.appendChild(o); sel.disabled = true; return; }
   sel.disabled = false;
-  for (const it of items) { const o = document.createElement('option'); o.value = it.value; o.textContent = it.label; sel.appendChild(o); }
+  for (const it of items) { const o = document.createElement('option'); o.value = it.value; o.textContent = it.label; if(typeof it.workspace==='string')o.dataset.workspace=it.workspace; sel.appendChild(o); }
 }
 async function loadZcSessionsInto(sel, after) {
   try {
     const z = await (await fetch('/panel-zcode-sessions')).json();
-    fillSelect(sel, (z.sessions || []).map(s => ({ value: s.session_id, label: `${s.title} (${s.status})` })), '（没有可用的 ZCode 会话）');
+    fillSelect(sel, (z.sessions || []).map(s => ({ value: s.session_id, workspace:s.workspace, label: `${s.title} (${s.status})` })), '（没有可用的 ZCode 会话）');
   } catch { fillSelect(sel, [], '（无法列出 ZCode 会话）'); }
   if (after) after();
 }
@@ -1051,7 +1054,7 @@ async function loadCxSessionsInto(sel, after) {
     const c = await response.json();
     if (!response.ok || c.error) throw new Error(c.error || `HTTP ${response.status}`);
     const sessions = c.sessions || [];
-    fillSelect(sel, sessions.map(t => ({ value: t.session_id ?? t.thread_id ?? t.id, label: (t.title ?? t.session_id ?? '').slice(0, 60) })), '（没有可用的 Codex 会话）');
+    fillSelect(sel, sessions.map(t => ({ value: t.session_id ?? t.thread_id ?? t.id, workspace:t.workspace, label: (t.title ?? t.session_id ?? '').slice(0, 60) })), '（没有可用的 Codex 会话）');
   } catch (error) { fillSelect(sel, [], '（无法列出 Codex 会话：' + error.message + '）'); }
   if (after) after();
 }
@@ -1112,14 +1115,14 @@ async function createZcSession(projectJson, promptText) {
       await new Promise(ok => setTimeout(ok, 1500));
       const o = await (await fetch('/v1/extension/op/' + r.op_id)).json();
       const sid = o.result?.session?.sessionId ?? o.result?.sessionId ?? null;
-      if (o.state === 'done' && sid) return sid;
+      if (o.state === 'done' && sid) return {session:sid,workspace:o.result?.session?.workspacePath ?? o.result?.workspace};
       if (o.state === 'failed') throw new Error('ZCode 新建失败：' + (o.error ?? '?'));
     }
     throw new Error('ZCode 新建超时（op ' + r.op_id + '，稍后重试将复用同一操作不重复创建）');
   }
   const sid = r.created?.session?.sessionId ?? r.created?.sessionId ?? null;
   if (!sid) throw new Error('ZCode 新建未返回会话 ID（状态 ' + (r.created?.state ?? '?') + '）');
-  return sid;
+  return {session:sid,workspace:r.created?.session?.workspacePath ?? r.created?.workspace};
 }
 async function createCxSession(projectId) {
   const key = opDraftKey('cx-create');
@@ -1138,7 +1141,7 @@ async function createCxSession(projectId) {
   }
   if (creation.state === 'unknown') throw new Error('Codex 新建结果未知（' + creation.request_id + '）——请勿重复新建，稍后用换绑绑定');
   if (!creation.session_id) throw new Error('Codex 新建未就绪（状态 ' + (creation.state ?? '?') + '，稍后可用换绑绑定）');
-  return creation.session_id;
+  return {session:creation.session_id,workspace:creation.workspace};
 
 }
 let wizardGroup,wizardProjects;
@@ -1185,6 +1188,7 @@ $('wCreate').onclick=async()=>{
   status.textContent='正在保存…';
   const create=wizardMode==='create',zc=$('wZcMode').value,cx=$('wCxMode').value;
   const zcSession=$('wZcSession').value,cxThread=$('wCxThread').value,zcProject=$('wZcProject').value,cxProject=$('wCxProject').value;
+  const zcWorkspace=$('wZcSession').selectedOptions[0]?.dataset.workspace,cxWorkspace=$('wCxThread').selectedOptions[0]?.dataset.workspace;
   if((create||rebindSide==='zcode')&&((zc==='existing'&&!zcSession)||(zc==='new'&&!zcProject)))throw Error('请选择可用的 ZCode 会话或项目');
   if((create||rebindSide==='codex')&&((cx==='existing'&&!cxThread)||(cx==='new'&&!cxProject)))throw Error('请选择可用的 Codex 会话或项目');
   if(create){
@@ -1193,6 +1197,8 @@ $('wCreate').onclick=async()=>{
     const d={...wizardDraft(name),agents,agent_projects,zcMode:zc,cxMode:cx,zcSession,zcProject,cxThread,cxProject};
     saveDraft('foxhub-wizard-last-name',name);saveWizardDraft(name,d);
     const body={name,agents,agent_projects,request_id:d.request_id,omit:[]};
+    if(zc==='existing')body.zcode_workspace=zcWorkspace;
+    if(cx==='existing')body.codex_workspace=cxWorkspace;
     if(zc==='omit')body.omit.push('zcode');else if(zc==='existing')body.zcode_session=zcSession;else body.zcode_project=JSON.parse(zcProject);
     if(cx==='omit')body.omit.push('codex');else if(cx==='existing')body.codex_thread=cxThread;else body.codex_project_id=cxProject;
     const r=await (await fetch('/v1/groups',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})).json();
@@ -1201,8 +1207,8 @@ $('wCreate').onclick=async()=>{
     $('wizard').style.display='none';document.querySelector('main').inert=false;$('sidebar').inert=false;$('search').value='';await refreshGroups(r.group.group_id);
   }else{
     const g=wizardGroup;window.__rebindGroup=g;
-    const session=rebindSide==='zcode'?(zc==='existing'?zcSession:await createZcSession(zcProject,`[FoxHub] 群 ${g.name} group_id=${g.group_id}。请只确认就绪，等待本群投递，勿主动读取消息。`)):(cx==='existing'?cxThread:await createCxSession(cxProject));
-    await api('/v1/groups/'+g.group_id+'/rebind',{side:rebindSide,session,revision:g.revision});
+    const binding=rebindSide==='zcode'?(zc==='existing'?{session:zcSession,workspace:zcWorkspace}:await createZcSession(zcProject,`[FoxHub] 群 ${g.name} group_id=${g.group_id}。请只确认就绪，等待本群投递，勿主动读取消息。`)):(cx==='existing'?{session:cxThread,workspace:cxWorkspace}:await createCxSession(cxProject));
+    await api('/v1/groups/'+g.group_id+'/rebind',{side:rebindSide,...binding,revision:g.revision});
     clearOpDraftKey(rebindSide==='zcode'?'zc-create':'cx-create');
     $('wizard').style.display='none';document.querySelector('main').inert=false;$('sidebar').inert=false;await refreshGroups();
   }

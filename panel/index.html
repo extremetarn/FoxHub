@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" href="/panel-mark.png"><title>FoxHub · 群聊</title><link rel="stylesheet" href="/panel-style.css"><script defer src="/panel-app.js"></script></head>
+<link rel="icon" href="/panel-mark.png"><title>FoxHub · 群聊</title><link rel="stylesheet" href="/panel-style.css"><script defer src="/panel-app.js"></script>
+<link rel="stylesheet" href="/panel-git.css"><script defer src="/panel-git.js"></script></head>
 <body>
 <aside id="sidebar">
  <header><img src="/panel-mark.png" width="48" height="48" alt=""><strong>FoxHub</strong><button id="newgrp" class="icon primary" data-icon="plus" title="新建群"></button></header>
@@ -27,6 +28,7 @@
   <button class="icon" data-icon="menu" id="menu" title="群聊列表"></button>
   <div class="grow"><h1 id="gbName">群聊</h1><div class="groupMeta"><small id="gbInfo"></small><small id="listenSummary" hidden></small></div></div>
   <button id="faces" title="群成员"></button>
+  <button id="openGit" title="Git · 审阅更改、提交与推送" aria-label="Git 版本控制" disabled><i data-icon="branch"></i><span>Git</span></button>
   <button id="manage" class="icon" data-icon="people" title="群成员与会话"></button>
   <button id="miniCards" class="icon" data-icon="card" title="身份卡"></button>
   <button id="paint" class="icon" data-icon="image" title="聊天外观"></button>
@@ -51,6 +53,54 @@
   </div>
  </div>
 </main>
+<dialog id="gitPanel" aria-labelledby="gitTitle">
+ <div class="gitTop">
+  <i data-icon="branch"></i><h2 id="gitTitle">Git</h2><span id="gitGroup"></span>
+  <select id="gitRepos" aria-label="切换本群仓库" hidden></select>
+  <button id="gitAdd" title="关联本地仓库"><i data-icon="plus"></i>关联仓库</button>
+  <button id="gitRefresh" class="icon" data-icon="refresh" title="刷新 Git 状态"></button>
+  <button id="gitClose" class="icon" data-icon="x" title="关闭 Git"></button>
+ </div>
+ <div id="gitNotice" role="status" aria-live="polite" hidden></div>
+ <div id="gitEmpty" class="gitCenter"></div>
+ <div id="gitDesk" hidden>
+  <div class="gitInfo">
+   <b id="gitBranch"></b><span id="gitTracking"></span>
+   <button id="gitRemove" title="从本群移除仓库关联">取消关联</button>
+   <button id="gitPush" class="soft" disabled><i data-icon="upload"></i><span id="gitPushText">推送</span></button>
+  </div>
+  <div class="gitLayout">
+   <div class="gitRail">
+    <div class="gitTabs"><button id="gitLocal" aria-pressed="true">本地更改</button><button id="gitHistory" aria-pressed="false">提交历史</button></div>
+    <div id="gitList"></div>
+    <div id="gitWrite">
+     <div class="gitCaption"><label for="gitMessage">提交说明</label><button id="gitSuggestions" hidden></button></div>
+     <textarea id="gitMessage" rows="3" maxlength="10000" placeholder="可在确认时填写…" aria-describedby="gitHint"></textarea>
+     <small id="gitHint"></small>
+     <div class="gitActions">
+      <button id="gitCommit" class="primary" disabled>提交已暂存</button>
+      <button id="gitCommitPush" disabled>提交并推送</button>
+     </div>
+    </div>
+   </div>
+   <div id="gitViewer">
+    <div class="gitTools">
+     <button id="gitBack">‹ 文件</button><span class="grow" id="gitPath"></span>
+     <span id="gitStats"></span>
+     <div id="gitNav"><button id="gitPrev" title="上一处改动" aria-label="上一处改动">↑</button><button id="gitNext" title="下一处改动" aria-label="下一处改动">↓</button></div>
+     <div class="gitModes"><button id="gitUnified" aria-pressed="true">合并</button><button id="gitSplit" aria-pressed="false">并排</button></div>
+    </div>
+    <div id="gitCode" tabindex="0" aria-label="文件差异"></div>
+   </div>
+  </div>
+ </div>
+</dialog>
+<dialog id="gitPrompt" aria-labelledby="gitQuestion">
+ <form method="dialog">
+  <h2 id="gitQuestion"></h2><div id="gitDetails"></div>
+  <div class="btns"><button value="cancel" formnovalidate autofocus>取消</button><button class="primary" id="gitOK" value="ok">确认</button></div>
+ </form>
+</dialog>
 <dialog id="lightbox" aria-labelledby="photoName">
  <img id="largePhoto" alt="">
  <p id="previewError" hidden>预览失败，请下载原文件查看。</p>

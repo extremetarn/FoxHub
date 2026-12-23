@@ -79,6 +79,7 @@ $files = @(
     'config.mjs','handoff.mjs','mcp.mjs','mcp-images.mjs','projects.mjs','retry.mjs','server.mjs','LICENSE',
     'colleague-memory.mjs','private-markdown.mjs','colleague-tools.mjs','read-rule.mjs',
     'codex-unread-hook.mjs','codex-hooks.mjs',
+    'git-panel.mjs','panel/git.js','panel/git.css',
     'panel/index.html','panel/app.js','panel/style.css','panel/mark.png','panel/valley.svg',
     'examples/demo.mjs','examples/echo.mjs','examples/project-host.mjs','examples/agent-plugin.mjs',
     'docs/agents.md','adapters/CONTRACT.md'

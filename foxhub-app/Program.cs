@@ -100,6 +100,19 @@ static class Program {
           if (form.IsDisposed) return;
           var core = web.CoreWebView2;
           core.Settings.IsNonClientRegionSupportEnabled = true;
+          // Pair only the local panel's Git request. The credential is never part of the
+          // page URL, the general panel API, or a message visible to page scripts.
+          var gitList = Origin+"/panel-git/list";
+          core.AddWebResourceRequestedFilter(gitList,Microsoft.Web.WebView2.Core.CoreWebView2WebResourceContext.All);
+          core.WebResourceRequested += (_,e) => {
+            var request = e.Request;
+            if (core.Source!=PanelUrl || request.Uri!=gitList || request.Method!="POST") return;
+            try {
+              var key = File.ReadAllText(Path.Combine(StateDir,"git-panel.key")).Trim();
+              if(System.Text.RegularExpressions.Regex.IsMatch(key,@"^foxhub-git-v1:[a-f0-9]{64}$"))
+                request.Headers.SetHeader("X-FoxHub-Git",key);
+            } catch { Log("Git pairing unavailable. Check the state directory."); }
+          };
           core.NavigationStarting += (_,e) => {
             if(e.Uri!=PanelUrl && !System.Text.RegularExpressions.Regex.IsMatch(e.Uri,
                 System.Text.RegularExpressions.Regex.Escape(Origin).Insert(0,"^")+@"/v1/files/[0-9a-f-]{36}/download$")) e.Cancel=true;

@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 const digest = data => createHash('sha256').update(data).digest('hex');
 const publicCols = 'id,name,access,signal,wake,profile,avatar,revision,enabled,self_managed,project_source,introduction,share_local,capabilities';
 const time = () => new Date().toISOString();
-export function createCards({db, fail, messageView, route, requireGroup, send, root, requireRule}) {
+export function createCards({db, fail, messageView, route, requireGroup, send, root, requireRule, gitDrafts}) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS identities(
       id TEXT PRIMARY KEY, name TEXT NOT NULL, access TEXT NOT NULL,
@@ -289,7 +289,7 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
     if (card?.project_source==='published') card.projects=projects.published(id);
     const project_setup=card?.self_managed && card.project_source==='none' ?
       'If you support projects, use hub_tune with revision, project_source and projects. Use published for shared projects, host for a live project adapter. Plain chat needs no setup.' : undefined;
-    const groups=bindings(id).map(g=>({...g,members:members(requireGroup(g.group_id)).map(m=>({id:m.id,name:get(m.id).name}))}));
+    const groups=bindings(id).map(g=>({...g,...gitDrafts.hints(id,[g.group_id]),members:members(requireGroup(g.group_id)).map(m=>({id:m.id,name:get(m.id).name}))}));
     return {card,project_setup,groups,directories:groups.map(g=>directory(id,g.group_id)),read_rule:readRule,
       ...(announce ? {handoff:{version:1,preflight:true}} : {})};
   }
@@ -413,7 +413,7 @@ export function createCards({db, fail, messageView, route, requireGroup, send, r
           const gids=new Set(messages.map(msg=>msg.group_id));
           if (scope && !wait && !messages.length) gids.add(scopeOf(id,scope).group_id);
           return {messages,has_more:rows.length>50,next_cursor:messages.at(-1)?.seq??after,profile:c.profile,
-            directories:[...gids].map(gid=>directory(id,gid)),read_rule:readRule};
+            directories:[...gids].map(gid=>directory(id,gid)),read_rule:readRule,...gitDrafts.hints(id,gids)};
         }
         // Only a valid request that actually suspends counts as listening.
         if (!plugin && !release) release=beginWait(id,scope);

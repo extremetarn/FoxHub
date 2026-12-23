@@ -1,0 +1,150 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+#openGit{background:#f2efff;color:#6146be;font:600 14px "Segoe UI",sans-serif;gap:5px;padding:8px 11px}
+#openGit:hover{background:#e5dffe}
+#gitPanel,#gitPrompt{--edge:#e7e6ef;--ink:#25243b;--muted:#68697f;--paper:#f8f9fd;--mono:Consolas,"Cascadia Mono","Microsoft YaHei UI",monospace;color:var(--ink);border:1px solid #deddea;padding:0;border-radius:18px;box-shadow:0 20px 100px #29204b38;overflow:hidden}
+#gitPanel{width:min(1480px,96vw);height:min(980px,94dvh);max-width:100vw;max-height:100dvh}
+#gitPanel[open],#gitDesk,.gitRail,#gitViewer{display:flex;flex-direction:column;min-width:0;min-height:0}
+#gitPanel[open],#gitPrompt[open]{animation:pop .17s ease-out}
+#gitPanel::backdrop,#gitPrompt::backdrop{background:#29263f60;backdrop-filter:blur(3px)}
+#gitPanel button,#gitPrompt button{font-size:13px;white-space:nowrap}
+#gitPanel button:focus-visible{outline-offset:-2px}
+.gitTop,.gitInfo,.gitTabs,.gitTools,.gitModes,.gitSet,.gitFile,#gitNav,#gitStats{display:flex;align-items:center;flex:none;gap:8px}
+.gitTop{padding:12px 15px 12px 21px;border-bottom:1px solid var(--edge)}
+.gitTop>i,#gitAdd,#gitBranch,#gitPush{color:#6445c7}
+.gitTop>i svg{width:23px;height:23px}
+#gitGroup,#gitBranch,#gitTracking,#gitPath,.gitFilename span,.gitFilename small{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;min-width:0}
+#gitGroup{color:var(--muted);margin-right:auto;font-size:13px}
+#gitRepos{width:min(45vw,600px);text-overflow:ellipsis;font:13px/1.5 var(--mono);padding:7px 12px}
+#gitAdd{padding:8px}
+#gitAdd svg,#gitPush svg{width:16px;height:16px}
+#gitNotice{flex:none;padding:8px 18px;background:#eaf8f2;color:#1e7157;overflow-wrap:anywhere;font-size:13px}
+#gitNotice.bad{background:#fff0ed;color:#a84237}
+.gitCenter{display:flex;align-items:center;justify-content:center;flex-direction:column;color:var(--muted);gap:12px;padding:24px;min-height:100%;font:14px/1.65 "Segoe UI","Microsoft YaHei UI",sans-serif;text-align:center;overflow-wrap:anywhere}
+#gitEmpty{flex:1;min-height:0;overflow:auto}
+#gitEmpty>svg{color:var(--ac);width:60px;height:60px;background:var(--soft);padding:14px;border-radius:20px}
+#gitEmpty h2{color:var(--ink)}
+#gitEmpty button{margin-top:10px;padding:10px 20px}
+#gitDesk{flex:1}
+.gitInfo{padding:8px 18px;border-bottom:1px solid var(--edge);font-size:13px;background:#fcfbff}
+#gitBranch{font:600 14px/1.5 var(--mono);max-width:42%}
+#gitTracking{color:var(--muted);margin-right:auto;white-space:pre}
+#gitRemove{padding:4px 8px;color:var(--muted);font-size:12px!important}
+#gitPush{padding:6px 13px;font-weight:600;background:#ebe6ff}
+#gitPush:enabled:hover,#gitCommitPush:enabled:hover{background:#dfd8ff}
+#gitPush:disabled,#gitCommitPush:disabled{background:#f1f1f6;color:var(--muted);opacity:.75}
+.gitLayout{display:grid;grid-template-columns:clamp(264px,24vw,350px) minmax(0,1fr);flex:1;min-height:0}
+.gitRail{border-right:1px solid var(--edge);background:var(--paper)}
+.gitTabs,.gitTools{height:49px;gap:4px;border-bottom:1px solid var(--edge)}
+.gitTabs{justify-content:space-evenly;padding:0 10px}
+.gitTabs button{border-radius:0;height:100%;flex:1;color:var(--muted);border-bottom:2px solid transparent;padding:6px}
+.gitTabs button[aria-pressed=true]{color:#6244c4;border-color:var(--ac);font-weight:600}
+#gitKinds{flex:none;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:10px 12px;border-bottom:1px solid var(--edge)}
+[data-filter=modified]{--kind:#315da3;--tint:#e1ecfe}
+[data-filter=added]{--kind:#147251;--tint:#d9f4e8}
+[data-filter=deleted]{--kind:#b13a4d;--tint:#ffe3e7}
+#gitKinds button{gap:5px;border-radius:8px;font-size:12px;font-weight:600;padding:6px 2px;color:var(--kind);background:var(--tint);border:1px solid transparent;line-height:18px}
+#gitKinds button b{padding:0 5px;min-width:18px;font-variant-numeric:tabular-nums;background:#ffffffa8;border-radius:6px}
+#gitKinds button:enabled:hover{border-color:var(--kind)}
+#gitKinds button[aria-pressed=true]{background:var(--kind);color:white}
+#gitKinds button[aria-pressed=true] b{background:#ffffff30}
+.gitKindHeading{display:flex;align-items:center;gap:6px;margin:6px 7px 3px;font-size:12px;line-height:18px;font-weight:600;color:var(--kind)}
+.gitKindHeading:before{content:"";width:3px;height:12px;border-radius:4px;background:currentColor}
+.gitReview .gitKindHeading{margin:8px 0 2px}
+.gitReview ul{margin:0;padding:0;list-style:none}
+#gitList{flex:1;overflow:auto;overscroll-behavior:contain;padding:4px 8px 12px}
+#gitList section+section{margin-top:8px;padding-top:4px;border-top:1px solid var(--edge)}
+#gitList p{font-size:12px;color:var(--muted);margin:6px 8px 10px;line-height:1.7}
+.gitSet{position:sticky;top:-4px;z-index:1;background:var(--paper);min-height:39px;font-size:13px;gap:7px}
+.gitSet button{margin-left:auto;color:#6547c3;padding:5px 7px;font-size:12px!important}
+.gitSet b small{margin-left:3px;font-weight:500}
+#gitList input{margin:0 0 0 7px;width:15px;height:15px;flex:none;cursor:pointer}
+.gitFile{gap:5px;border-radius:9px;padding-right:3px;scroll-margin-top:43px}
+.gitFile.active{background:#eae6fb;box-shadow:inset 0 0 0 1px #dcd5fa}
+.gitFile:not(.active):hover{background:#efeff7}
+.gitFilename{padding:6px 4px;justify-content:start;min-width:0;flex:1;text-align:left;line-height:1.45}
+.gitFilename:hover{background:transparent}
+.gitFilename small{display:block;color:var(--muted);font-size:11px}
+.gitFilename b{min-width:19px;background:#e1eafa;color:#2b5b9c;text-align:center;font:600 12px/19px var(--mono);border-radius:5px;display:inline-block}
+.gitFilename b:is([data-kind=A],[data-kind="?"]){background:#d8f5e9;color:#1c7655}
+.gitFilename b:is([data-kind=D],[data-kind=U]){background:#fee3e6;color:#ad384b}
+.gitFilename em{font-size:11px;background:#ffefd0;color:#84560a;font-style:normal;padding:0 3px;border-radius:3px;margin-left:auto;flex:none}
+#gitList .gitOne{flex:none;width:26px;height:26px;padding:0;font-size:18px;color:#625392}
+#gitWrite{flex:none;padding:10px 12px 12px;display:grid;gap:6px;background:white;border-top:1px solid var(--edge)}
+#gitMessage,#gitEdit{resize:none;font-size:13px;line-height:1.55;padding:7px 9px;max-height:min(120px,15dvh)}
+.gitCaption,.gitActions{display:flex;align-items:center;gap:6px}
+.gitCaption label,#gitDetails label{font-size:13px;font-weight:600}
+.gitCaption label{flex:none}
+#gitPanel #gitSuggestions{display:block;margin-left:auto;overflow:hidden;text-overflow:ellipsis;font-size:12px;padding:3px 6px;color:#6044bb;background:#f2efff}
+#gitHint{color:var(--muted);font-size:12px;line-height:1.45}
+.gitActions button{flex:1;padding:9px 3px;font-weight:600}
+#gitCommitPush{background:#ebe6ff;color:#573ab4}
+#gitDetails label{display:block;margin:12px 0 5px}
+#gitDetails select,#gitEdit{width:100%}
+#gitDraftPreview{font-size:14px!important}
+.gitLogEntry{display:block;width:100%;text-align:left;padding:11px 10px;border-bottom:1px solid var(--edge);overflow-wrap:anywhere}
+#gitPanel .gitLogEntry span,.gitReview li span{display:block;white-space:normal;font-size:13px;font-weight:600}
+.gitLogEntry small,.gitReview li small{display:block;margin-top:3px;white-space:normal}
+.gitLogEntry code,.gitReview code{color:#6547c3}
+#gitAllLog{color:var(--ac)}
+.gitTools{padding:0 14px;gap:10px}
+#gitBack{display:none}
+#gitPath{font-size:13px;font-weight:600}
+#gitStats{font:13px var(--mono);color:#137351;gap:7px}
+#gitStats b+b{color:#b5364a}
+.gitModes,#gitNav{gap:1px}
+.gitModes{background:#f0eff7;border-radius:8px;padding:3px}
+#gitPanel .gitModes button,#gitPanel #gitNav button{font-size:12px;padding:3px 10px;border-radius:6px;color:#64617b}
+#gitPanel #gitNav button{font-size:16px;padding:0 6px}
+#gitPanel .gitModes [aria-pressed=true]{color:#5435bf;background:white;box-shadow:0 1px 3px #39258524}
+#gitCode{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;font:13px/21px var(--mono);tab-size:4}
+#gitCode:focus-visible{outline:2px solid #a99bf4;outline-offset:-2px}
+.gitSingle{width:max-content;min-width:100%}
+.gc{display:grid;grid-template-columns:45px 45px 22px auto;min-height:21px;align-items:start;min-width:0}
+.gc i,.gc span{font-style:normal;display:block;color:#85889b;padding-right:8px;text-align:right;font-size:12px;user-select:none}
+.gc i{background:#4d526607;border-right:1px solid #5f527714}
+.gc code{font:inherit;white-space:pre;padding-right:16px;unicode-bidi:isolate;direction:ltr}
+.gc.add{background:#e3f7eb}.gc.add i,.gc.add span{color:#267557;background:#d4f0e1}
+.gc.del{background:#ffe9eb}.gc.del i,.gc.del span{color:#aa4450;background:#ffdbdf}
+.gc.add span,.gc.del span{text-align:center;padding:0;font-weight:bold;margin-right:4px;background:transparent}
+.gh,.gne{background:#eef1f9;color:#596c91;white-space:pre-wrap;padding:5px 12px;overflow-wrap:anywhere;font-size:12px}
+.gne{color:#977222;background:#fff8e6}
+.gp{display:grid;grid-template-columns:1fr 1fr;background:#f5f5fa}
+.gp>:nth-child(2){border-left:1px solid #deddea}
+.gp .gc{grid-template-columns:40px 20px minmax(0,1fr);background-color:white}
+.gp .gc.add{background-color:#e3f7eb}.gp .gc.del{background-color:#ffe9eb}
+.gp code,.gitDouble .gh{white-space:pre-wrap;overflow-wrap:anywhere;padding-right:6px}
+#gitPrompt{width:min(540px,95vw);max-height:92dvh}
+#gitPrompt form{display:flex;flex-direction:column;max-height:91dvh}
+#gitQuestion{padding:18px 22px 10px;border-bottom:1px solid var(--edge);overflow-wrap:anywhere}
+#gitPrompt .btns{margin:0;padding:12px 22px 16px;border-top:1px solid var(--edge)}
+#gitDetails{overflow-wrap:anywhere;overflow:auto;overscroll-behavior:contain;padding:5px 22px 12px}
+#gitDetails p{font-size:13px;color:#5e5b72;margin-top:9px}
+#gitDetails pre{white-space:pre-wrap;max-height:36dvh;overflow:auto;border-left:3px solid #9e89e8;padding:6px 10px;font:inherit}
+#gitDetails .gitSuggest{width:100%;text-align:left;white-space:normal;justify-content:start;background:var(--paper);color:var(--ac);margin-top:6px;overflow-wrap:anywhere}
+.gitReview{margin:12px 0;padding:4px 12px;max-height:35dvh;overflow:auto;list-style:none;background:var(--paper);border-radius:10px}
+.gitReview li{padding:6px 0;font:13px/1.55 var(--mono)}
+.gitReview li+li{border-top:1px solid var(--edge)}
+@media(max-width:1080px){#openGit{padding:7px}#openGit span{display:none}.gitTop{gap:5px;padding:10px}.gitTools{gap:6px}#gitPanel .gitModes button{padding:3px 6px}}
+@media(max-width:740px){
+ #gitPanel{width:100vw;height:100dvh;border:0;border-radius:0}
+ .gitTop{flex-wrap:wrap;padding:6px 10px;gap:3px}
+ #gitRepos{order:1;width:100%;font-size:12px}
+ .gitInfo{padding:6px 9px;gap:4px}
+ #gitGroup{flex:1}
+ .gitLayout{grid-template-columns:minmax(0,1fr)}
+ .gitRail{border:0}
+ #gitDesk:not(.viewFile) #gitViewer,#gitDesk.viewFile .gitRail{display:none}
+ #gitBack{display:flex;color:var(--ac);padding:4px}
+ .gitTools{padding:0 7px}
+ .gitTabs,.gitTools{height:41px}
+ #gitCode{font-size:12px;line-height:19px}
+ .gc{grid-template-columns:33px 33px 18px auto;min-height:19px}
+ .gp .gc{grid-template-columns:27px 14px minmax(0,1fr)}
+ .gc i{padding-right:4px;font-size:10px}
+ #gitWrite{padding:8px}
+ #gitMessage{height:60px}
+}
+@media(max-width:490px){#openGit{padding:5px}#gitPanel #gitNav{display:none}#gitPanel #gitAdd{font-size:12px;padding:6px}.desktop #openGit{padding:5px}}
+@media(max-width:360px){#gitStats{display:none}#gitBranch{max-width:32%}}
+@media(max-height:650px){#gitWrite{padding:5px 9px;gap:4px}#gitMessage{height:48px}.gitActions button{padding:6px 2px}.gitTabs,.gitTools{height:37px}.gitTop,.gitInfo{padding-top:3px;padding-bottom:3px}}
+@media(max-height:490px){.gitRail{overflow:auto}#gitList{min-height:110px}#gitMessage{height:42px}#gitKinds{padding:4px 8px}}
