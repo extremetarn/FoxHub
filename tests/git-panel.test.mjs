@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync, readFileSync, unlinkSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readdirSync, writeFileSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { fixture } from './fixture.mjs';
@@ -33,6 +33,23 @@ test('Git filters count unique paths per type, preserve original indices and lim
   assert.match(filters.innerHTML,/disabled>删除<b>0<\/b>/);
 });
 
+test('automatic selection skips possible secrets and partial edits, respects exclusions across filters and scopes them by repository',()=>{
+  const src=readFileSync(join(import.meta.dirname,'../panel/git.js'),'utf8');
+  const state={branch:'main',staged:[{path:'partial',code:'M'}],working:[
+    {path:'partial',partial:true,code:'M'}, {path:'skip',code:'?'}, {path:'.env.local',code:'?'},
+    {path:'local/server.key',code:'?'},{path:'new',code:'?'},{path:'old',code:'D'},{path:'submodule',blocked:true}
+  ]};
+  const repo={id:'one'};
+  const draw=runInNewContext(src.slice(src.indexOf('const filesSelected='),src.indexOf('const messages='))+
+    'autoStage=true;exclusions.set(selectionKey(),new Set(["skip"]));'+
+    '()=>{resetSelection();return commitFiles().map(f=>f.path)}',{state,repo});
+  assert.deepEqual([...draw()],['partial','new','old']);
+  repo.id='two';
+  assert.deepEqual([...draw()],['partial','skip','new','old']);
+  state.blocked='conflict';
+  assert.deepEqual([...draw()],[]);
+});
+
 test('the panel allows writing the message at review, gates push separately and protects edits including a blank draft',()=>{
   const src=readFileSync(join(import.meta.dirname,'../panel/git.js'),'utf8');
   const parts=(start,end)=>src.slice(src.indexOf(start),src.indexOf(end));
@@ -42,7 +59,7 @@ test('the panel allows writing the message at review, gates push separately and 
     return elements.get(id);
   };
   const state={staged:[{}],head:'current',push:{name:'origin/main',ahead:0,behind:0}};
-  const draw=runInNewContext(parts('const button=','const pressed=')+parts('function controls(','async function call(')+
+  const draw=runInNewContext(parts('const filesSelected=','const messages=')+parts('const button=','const pressed=')+parts('function controls(','async function call(')+
     parts('function renderDrafts(','async function checkDrafts(')+parts('function editMessage(','$(\'gitMessage\').oninput=')+
     '(drafts,edit)=>{renderDrafts(drafts);if(edit!==undefined)editMessage(edit);controls();}',
     {$,state,messages:new Map(),repo:{id:'repo'},card:name=>({name}),filters:{},list:{},busy:false,paired:true});
@@ -434,4 +451,113 @@ test('scoped wrap-up proposals are silent, isolated and consumed only through th
   await request('remove',{repo_id:repo});
   assert.equal(f.db.prepare('SELECT COUNT(*) n FROM panel_git_drafts WHERE repo_id=?').get(repo).n,0);
   await send(later,409);
+});
+
+test('automatic staging previews without writing the index, validates the review and publishes the exact selection',async t=>{
+  const {root,other,git,write,request,add,status}=await setup(t);
+  await add();
+  const indexFile=join(root,'.git','index');
+  write('chosen [1].txt','first\n');write('skip.txt','other\n');
+  const s=await status();
+  const auto={working:s.working.filter(f=>f.path!=='skip.txt'),staged:[]};
+  const params={index:s.index,auto};
+  const review=await request('review',{...params,push:true});
+  assert.ok(review.automatic);
+  assert.equal(review.plus,1);
+  assert.equal(existsSync(indexFile),false);
+  assert.deepEqual(readdirSync(join(root,'.git','objects')).sort(),['info','pack']);
+  await request('review',{index:s.index,auto:{working:[],staged:[]}},400);
+  await request('commit',{...params,message:'wrong files',token:review.token,auto:{...auto,working:s.working}},409);
+  assert.equal(existsSync(indexFile),false);
+  const args={...params,message:'first',token:review.token,push_token:review.plan.token};
+  await request('commit-push',{...args,push_token:'wrong'},409);
+  assert.equal(existsSync(indexFile),false);
+  const result=await request('commit-push',args);
+  assert.equal(result.pushed,result.committed,JSON.stringify(result));
+  assert.equal(run(other,'ls-tree','--name-only','main'),'chosen [1].txt');
+  assert.equal(git('status','--porcelain'),'?? skip.txt');
+  write('chosen [1].txt','change after first\n');
+  const next=await status();
+  const selecting={index:next.index,auto:{staged:[],working:next.working}};
+  const before=readFileSync(indexFile);
+  const {token}=await request('review',selecting);
+  assert.deepEqual(readFileSync(indexFile),before);
+  write('chosen [1].txt','edited during review\n');
+  await request('commit',{...selecting,message:'stale',token},409);
+  assert.deepEqual(readFileSync(indexFile),before);
+  assert.equal(git('rev-parse','HEAD'),result.committed);
+  assert.ok(!readdirSync(join(root,'.git')).some(name=>name.startsWith('foxhub-index-')));
+});
+
+test('automatic staging protects partial and excluded staged files and leaves the index intact on rejection or lock',async t=>{
+  const {f,root,git,write,request,add,status}=await setup(t);
+  await add();
+  for (const file of ['partial','excluded','remove','modify']) write(file,'original\n');
+  git('add','-A');git('commit','-m','initial');
+  write('partial','staged\n');write('excluded','reserved\n');git('add','partial','excluded');
+  write('partial','worktree\n');write('modify','updated\n');unlinkSync(join(root,'remove'));
+  write('new','fresh\n');
+  const s=await status();
+  const auto={staged:s.staged.filter(f=>f.path==='partial'),working:s.working.filter(f=>!f.partial)};
+  const params={index:s.index,auto};
+  await request('review',{index:s.index,auto:{...auto,working:s.working}},409);
+  const index=()=>readFileSync(join(root,'.git','index'));
+  const before=index();
+  const review=await request('review',params);
+  assert.equal(review.plus,3);assert.equal(review.minus,3);
+  assert.deepEqual(index(),before);
+  const args={...params,token:review.token,message:'selected files'};
+  write('.git/index.lock','external');
+  await request('commit',args,409);
+  assert.deepEqual(index(),before);
+  assert.equal(readFileSync(join(root,'.git/index.lock'),'utf8'),'external');
+  unlinkSync(join(root,'.git/index.lock'));
+  mkdirSync(join(f.dir,'hooks'));
+  const reject=join(f.dir,'hooks','pre-commit');
+  writeFileSync(reject,'#!/bin/sh\nexit 1\n',{mode:0o755});
+  await request('commit',args,422);
+  assert.deepEqual(index(),before);
+  assert.ok(!existsSync(join(root,'.git/index.lock')));
+  unlinkSync(reject);
+  await request('commit',args);
+  assert.equal(git('diff','--name-only','HEAD^','HEAD'),'modify\nnew\npartial\nremove');
+  assert.equal(git('show','HEAD:partial'),'staged');
+  assert.equal(git('show',':excluded'),'reserved');
+  assert.equal(git('diff','--cached','--name-only'),'excluded');
+  assert.equal(readFileSync(join(root,'partial'),'utf8'),'worktree\n');
+  assert.equal(git('diff','--name-only'),'partial');
+});
+
+test('ignore adds an anchored literal rule to the chosen file, protects tracked files, existing lines and external links',async t=>{
+  const {f,root,git,write,request,add,status}=await setup(t);
+  await add();
+  const fileText=file=>readFileSync(join(root,file),'utf8');
+  write('tracked','before\n');git('add','tracked');git('commit','-m','initial');
+  write('tracked','after\n');
+  mkdirSync(join(root,'nested'));
+  const path='nested/样例 [x].txt';
+  write(path,'keep me');write('nested/样例 x.txt','different');write('样例 [x].txt','keep');
+  write('.gitignore','# rules\r\nold');
+  write('.git/info/exclude','# local\n');
+  const ignore=async(name,where,expected=200)=>{
+    const s=await status(),file=s.working.find(f=>f.path===name);
+    assert.ok(file,name);
+    return request('ignore',{index:s.index,file,where},expected);
+  };
+  await ignore('tracked','gitignore',409);
+  await ignore('.gitignore','gitignore',400);
+  await ignore(path,'other',400);
+  const stale=await status();write('nested/样例 x.txt','changed');
+  await request('ignore',{index:stale.index,file:stale.working.find(f=>f.path==='nested/样例 x.txt'),where:'exclude'},409);
+  const shared=await ignore(path,'gitignore');
+  assert.ok(shared.ignored);
+  assert.equal(fileText('.gitignore'),'# rules\r\nold\r\n/nested/样例\\ \\[x\\].txt\r\n');
+  assert.equal(fileText(path),'keep me');
+  assert.equal(fileText('.git/info/exclude'),'# local\n');
+  assert.ok((await ignore('样例 [x].txt','exclude')).ignored);
+  assert.equal(fileText('.git/info/exclude'),'# local\n/样例\\ \\[x\\].txt\n');
+  assert.ok((await status()).working.some(f=>f.path==='nested/样例 x.txt'));
+  assert.equal(git('diff','--cached','--name-only'),'');
+  linkSync(join(root,'.gitignore'),join(f.dir,'outside'));
+  await ignore('nested/样例 x.txt','gitignore',409);
 });

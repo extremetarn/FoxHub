@@ -72,6 +72,10 @@
   <div class="gitLayout">
    <div class="gitRail">
     <div class="gitTabs"><button id="gitLocal" aria-pressed="true">本地更改</button><button id="gitHistory" aria-pressed="false">提交历史</button></div>
+    <div id="gitAutoBar" hidden>
+     <label title="确认提交时自动暂存勾选的文件。关闭后可手动暂存和取消暂存。"><input type="checkbox" id="gitAuto" role="switch">自动暂存</label>
+     <small id="gitAutoCount"></small>
+    </div>
     <div id="gitList"></div>
     <div id="gitWrite">
      <div class="gitCaption"><label for="gitMessage">提交说明</label><button id="gitSuggestions" hidden></button></div>

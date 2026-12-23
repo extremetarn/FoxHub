@@ -2,9 +2,9 @@
 // Owner panel only. A project suggestion is never an instruction to run Git.
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { lstat, realpath } from 'node:fs/promises';
-import { basename, isAbsolute, join, relative } from 'node:path';
+import { constants, readFileSync, writeFileSync } from 'node:fs';
+import { appendFile, copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, unlink } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { promisify, TextDecoder } from 'node:util';
 
 const run = promisify(execFile);
@@ -39,12 +39,19 @@ function gitError(e, network) {
   // Never echo execFile's command line, remote URLs, arbitrary hook output or credentials.
   fail(422, 'Git 未完成操作。请检查暂存区、提交钩子、签名设置和文件权限，刷新后再试。');
 }
-async function git(root, args, { input, timeout = 20000, network = false, allow = [], diff = false } = {}) {
+async function git(root, args, { input, timeout = 20000, network = false, allow = [], diff = false, indexFile, objects } = {}) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_/i.test(k)));
   Object.assign(env, {
     LC_ALL:'C', GIT_TERMINAL_PROMPT:'0', GCM_INTERACTIVE:'Never', GIT_LITERAL_PATHSPECS:'1',
     GIT_SSH_COMMAND:'ssh -o BatchMode=yes', GIT_OPTIONAL_LOCKS:'0', GIT_NO_LAZY_FETCH:'1'
   });
+  // check-ignore rejects pathspec magic, including Git's own literal flag.
+  if (args[0]==='check-ignore') delete env.GIT_LITERAL_PATHSPECS;
+  if (indexFile) env.GIT_INDEX_FILE=indexFile;
+  if (objects) {
+    env.GIT_OBJECT_DIRECTORY=objects.dir;
+    env.GIT_ALTERNATE_OBJECT_DIRECTORIES=JSON.stringify(objects.original);
+  }
   // Resolve the executable outside the repository. Paths and commit messages are data, never shell text.
   const task = run('git', ['--no-pager', '-C', root, '-c', 'core.quotepath=false', '-c', 'color.ui=false',
     '-c', 'core.fsmonitor=false', ...args], {
@@ -129,8 +136,11 @@ async function status(repo) {
     : !branch ? '当前处于分离 HEAD，请先在本机切换分支。'
     : flags.some(Boolean) ? '有合并、变基等 Git 操作正在进行，请先在本机完成。' : '';
   const index = hash([head,branch,staged]);
+  const indexed = new Set(staged.map(f=>f.path));
   for (let i = 0; i < working.length; i += 32) {
     await Promise.all(working.slice(i,i+32).map(async file => {
+      // A staged deletion followed by a new file can be two separate status records.
+      if (indexed.has(file.path)) file.partial=true;
       if (file.blocked) return;
       const info = await stat(join(repo.root,file.path));
       if (info && !info.isFile() && !info.isSymbolicLink()) file.blocked = true;
@@ -262,16 +272,127 @@ async function authorOf(root) {
   return (await git(root,['var','GIT_AUTHOR_IDENT'])).trim().replace(/ \d+ [+-]\d{4}$/, '');
 }
 
-async function commitReview(root,state,author) {
-  const rows = (await git(root,['diff','--cached','--no-ext-diff','--no-textconv','--no-renames','--numstat','-z','--'])).split('\0');
+async function commitReview(root,state,author,options,expected) {
+  const rows = (await git(root,['diff','--cached','--no-ext-diff','--no-textconv','--no-renames','--numstat','-z','--'],options)).split('\0');
   let plus=0, minus=0, binary=0;
   for (const row of rows) {
     if (!row) continue;
     const [added,removed] = row.split('\t',2);
+    if (expected && !expected.delete(row.slice(added.length+removed.length+2))) stale();
     if (added === '-') binary++;
     else { plus+=Number(added); minus+=Number(removed); }
   }
+  if (expected?.size) stale();
   return { author,plus,minus,binary,token:hash([root,state.index,author]) };
+}
+
+const pathspec = files => files.map(f=>f.path+'\0').join('');
+const pathsFromStdin = ['--pathspec-from-file=-','--pathspec-file-nul'];
+async function gitPath(root,name) {
+  const [path] = lines(await git(root,['rev-parse','--path-format=absolute','--git-path',name]));
+  if (!localPath(path)) fail(409,'无法确定 Git 元数据位置。');
+  return path;
+}
+
+// The real index is untouched while reviewing. Git builds two views when the
+// owner omits a staged file: the commit itself, and the index to keep afterwards.
+async function autoCommit(repo,state,author,body,execute,check) {
+  const {root,gitDir}=repo, chosen=body.auto;
+  if (!Array.isArray(chosen?.working) || !Array.isArray(chosen?.staged)) fail(400,'请核对要提交的文件。');
+  const selected=side=>chosen[side].length ? selection(state,side,chosen[side]) : [];
+  const working=selected('working'), staged=selected('staged');
+  if (working.some(f=>f.partial)) fail(409,'该文件已有暂存版本。请在手动模式下核对分段改动。');
+  const included=new Set([...staged,...working].map(f=>f.path));
+  if (!included.size) fail(400,'至少选择一个文件。');
+  const excluded=state.staged.filter(f=>!included.has(f.path));
+  const index=join(gitDir,'index'), lock=index+'.lock';
+  const dir=await mkdtemp(join(gitDir,'foxhub-index-'));
+  const full=join(dir,'full'), candidate=excluded.length?join(dir,'selected'):full;
+  let locked=false;
+  try {
+    const options={indexFile:full};
+    if (!execute) {
+      const objects=join(dir,'objects');
+      await mkdir(objects);
+      options.objects={dir:objects,original:await gitPath(root,'objects')};
+    }
+    const original=await stat(index);
+    if (original) {
+      if (!original.isFile()) fail(409,'暂存区不是普通文件，请在本机检查。');
+      await copyFile(index,full);
+    }
+    if (working.length)
+      await git(root,['add','-A',...pathsFromStdin],{...options,input:pathspec(working)});
+    if (excluded.length) {
+      await copyFile(full,candidate);
+      options.indexFile=candidate;
+      await git(root,['reset','-q',...pathsFromStdin],{...options,input:pathspec(excluded)});
+    }
+    const tree=(await git(root,['write-tree'],options)).trim();
+    const review=await commitReview(root,state,author,options,included);
+    review.token=hash(['auto',review.token,tree]);
+    review.automatic=true;
+    if (!execute) return review;
+    if (body.token!==review.token) stale();
+
+    // Use Git's index.lock convention. Never replace another writer's lock or
+    // unstage unrelated paths. On hook rejection the original index survives.
+    try { await copyFile(full,lock,constants.COPYFILE_EXCL); }
+    catch (e) {
+      if (e.code==='EEXIST') fail(409,'暂存区正被其他 Git 操作使用，请稍后刷新。');
+      throw e;
+    }
+    locked=true;
+    const latest=await status(repo);
+    if (latest.blocked || latest.index!==state.index || await authorOf(root)!==author) stale();
+    if (working.length) selection(latest,'working',working);
+    check();
+    await git(root,['commit','--file=-'],{indexFile:candidate,input:body.message.trim()+'\n',timeout:60000});
+    try {
+      await rename(lock,index);
+      locked=false;
+    } catch {
+      return {tree,warning:'提交已生成，但未能同步暂存区，请在本机检查后再推送。'};
+    }
+    return {tree};
+  } finally {
+    if (locked) await unlink(lock).catch(()=>{});
+    if (dirname(dir)===gitDir) await rm(dir,{recursive:true,force:true,maxRetries:3}).catch(()=>{});
+  }
+}
+
+async function ignoreFile(repo,state,body,check) {
+  if (!['gitignore','exclude'].includes(body.where)) fail(400,'请选择忽略规则的位置。');
+  const [file]=selection(state,'working',[body.file]);
+  if (file.code!=='?' || file.partial) fail(409,'只可忽略未跟踪的文件。');
+  if (/[\r\n]/.test(file.path)) fail(400,'该路径包含换行，无法写入忽略规则。');
+  const shared=body.where==='gitignore';
+  if (shared && file.path==='.gitignore') fail(400,'不能把 .gitignore 自身加进共享规则。');
+  const target=shared?join(repo.root,'.gitignore'):await gitPath(repo.root,'info/exclude');
+  if (!shared) {
+    const info=dirname(target);
+    if (basename(target)!=='exclude' || basename(info)!=='info') fail(409,'无法定位本地 exclude。');
+    if (!await stat(info)) await mkdir(info);
+    if (!(await stat(info))?.isDirectory() || relative(info,await realpath(info))) fail(409,'请在本机检查 Git 的 info 目录。');
+  }
+  const meta=await stat(target);
+  if (meta && (!meta.isFile() || meta.nlink!==1n || meta.size>1048576n)) fail(409,'忽略文件为链接、特殊文件或超过 1 MiB，请在本机检查。');
+  const text=meta?decode(await readFile(target)):'';
+  if (text.includes('\0')) fail(409,'忽略文件不是 UTF-8 文本。');
+  // Anchor at the worktree root and quote Git wildmatch metacharacters.
+  const pattern='/'+file.path.replace(/[\\*?[\] ]/g,'\\$&');
+  if (lines(text).includes(pattern)) fail(409,'这条规则已存在，请检查是否有其他规则覆盖它。');
+  const eol=text.includes('\r\n')?'\r\n':'\n';
+  const extra=text && !text.endsWith('\n')?eol:'';
+  const latest=await status(repo);
+  if (latest.index!==state.index || latest.blocked) stale();
+  selection(latest,'working',[file]);
+  const current=await stat(target);
+  if (current?.ino!==meta?.ino || current?.ctimeNs!==meta?.ctimeNs) stale();
+  check();
+  await appendFile(target,extra+pattern+eol,{flag:meta?'a':'ax'});
+  const ignored=await git(repo.root,['check-ignore','-z','--stdin'],{input:'./'+file.path+'\0',allow:[1]});
+  return {pattern,ignored:!!ignored};
 }
 
 // Deliberately not issued by GET /panel. Only the desktop shell or someone with
@@ -341,7 +462,7 @@ export function registerGitPanel({ db, route, requireGroup, stateDir }) {
   const get = db.prepare('SELECT id,root,git_dir FROM panel_git_repos WHERE group_id=? AND id=?');
   const drafts = commitDrafts(db);
   const busy = new Set();
-  route('POST', /^\/panel-git\/(list|add|remove|status|drafts|diff|stage|unstage|review|commit|commit-push|history|files|preview|push)$/, async (_role,m,_q,body,_raw,req,res) => {
+  route('POST', /^\/panel-git\/(list|add|remove|status|drafts|diff|stage|unstage|ignore|review|commit|commit-push|history|files|preview|push)$/, async (_role,m,_q,body,_raw,req,res) => {
     const port = req.socket.localPort;
     const origin = 'http://'+req.headers.host;
     if (req.headers.authorization !== undefined || !['localhost:'+port,'127.0.0.1:'+port].includes(req.headers.host) ||
@@ -374,7 +495,7 @@ export function registerGitPanel({ db, route, requireGroup, stateDir }) {
     if (!bound) fail(404, '本群没有关联该仓库。');
     if (op === 'drafts') return {drafts:drafts.list(bound.id,body.revision)};
     const committing = op === 'commit' || op === 'commit-push';
-    const write = committing || ['remove','stage','unstage','push'].includes(op);
+    const write = committing || ['remove','stage','unstage','ignore','push'].includes(op);
     const key = process.platform === 'win32' ? bound.git_dir.toLowerCase() : bound.git_dir;
     if (write && busy.has(key)) fail(409,'该仓库正在执行 Git 操作，请稍后刷新。');
     if (write) busy.add(key);
@@ -390,7 +511,7 @@ export function registerGitPanel({ db, route, requireGroup, stateDir }) {
       if (op === 'status') state.push = await pushAvailability(repo,state);
       check();
       if (!get.get(id,bound.id)) stale();
-      if (op === 'status') return {...state,drafts:drafts.list(bound.id,body.revision)};
+      if (op === 'status') return {...state,automatic:true,drafts:drafts.list(bound.id,body.revision)};
       if (op === 'history') return { commits:await history(repo.root,state.head) };
       if (op === 'files') return { files:await commitFiles(repo.root,state.head,body.oid) };
       if (op === 'diff' && body.side === 'history') {
@@ -403,41 +524,50 @@ export function registerGitPanel({ db, route, requireGroup, stateDir }) {
         return patch(repo,selection(state,body.side,[body.file])[0],body.side);
       }
       if (state.blocked) fail(409,state.blocked);
+      if (op==='ignore') return await ignoreFile(repo,state,body,check);
       if (op === 'stage' || op === 'unstage') {
         const staging = op === 'stage';
         const files = selection(state,staging ? 'working' : 'staged',body.files);
         // Explicit paths only. Reset with pathspecs moves the index, never the worktree or HEAD.
         const cmd = staging ? ['add','-A'] : ['reset','-q'];
-        await git(repo.root,[...cmd,'--pathspec-from-file=-','--pathspec-file-nul'],{input:files.map(f => f.path+'\0').join('')});
+        await git(repo.root,[...cmd,...pathsFromStdin],{input:pathspec(files)});
         return { changed:files.length };
       }
       if (op === 'review' || committing) {
-        if (!state.staged.length) fail(409,'没有已暂存的文件。');
+        const auto=body.auto!==undefined;
+        if (!auto && !state.staged.length) fail(409,'没有已暂存的文件。');
         if (state.staged.some(f=>f.blocked)) fail(409,'暂存区含有子模块或特殊路径，请先在本机检查。');
         if (op === 'review') {
-          const review = await commitReview(repo.root,state,author);
+          const review = auto ? await autoCommit(repo,state,author,body,false,check) : await commitReview(repo.root,state,author);
           if (body.push===true) review.plan = await pushPlan(repo,state,true);
           return review;
         }
-        if (body.token !== hash([repo.root,state.index,author])) stale();
+        if (!auto && body.token !== hash([repo.root,state.index,author])) stale();
         const message = typeof body.message === 'string' && body.message.trim();
         if (!message || message.length > 10000 || message.includes('\0')) fail(400, '请填写有效的提交说明。');
         const plan = op==='commit-push' ? await pushPlan(repo,state,true) : null;
-        let tree;
-        if (plan) {
-          if (body.push_token !== plan.token) stale();
-          tree = (await git(repo.root,['write-tree'])).trim();
-          const latest = await status(repo);
-          if (latest.index!==state.index || latest.blocked || await authorOf(repo.root)!==author) stale();
-          check();
+        if (plan && body.push_token !== plan.token) stale();
+        let tree,warning;
+        if (auto) {
+          ({tree,warning}=await autoCommit(repo,state,author,body,true,check));
+        } else {
+          if (plan) {
+            tree = (await git(repo.root,['write-tree'])).trim();
+            const latest = await status(repo);
+            if (latest.index!==state.index || latest.blocked || await authorOf(repo.root)!==author) stale();
+            check();
+          }
+          await git(repo.root,['commit','--file=-'],{ input:message+'\n', timeout:60000 });
         }
-        await git(repo.root,['commit','--file=-'],{ input:message+'\n', timeout:60000 });
         // From here on, failures must not be reported as a failed commit.
         const result = {committed:true};
         try {
           drafts.consume(bound.id,body.revision,body.draft_seq);
           const [oid,actualTree,parents] = (await git(repo.root,['log','-1','--no-show-signature','--format=%H%x00%T%x00%P','HEAD','--'])).trim().split('\0');
           result.committed = oid;
+          if (warning) return {...result,warning};
+          if (auto && (actualTree!==tree || parents!==(state.head||'')))
+            return {...result,warning:'实际提交内容与预览不同，请检查 Git 钩子和本地提交。'};
           if (plan) {
             if (actualTree!==tree || parents!==(state.head||'')) stale();
             const next = await status(repo);

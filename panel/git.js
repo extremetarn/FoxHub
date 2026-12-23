@@ -3,6 +3,24 @@
 (() => {
  const panel=$('gitPanel'), prompt=$('gitPrompt'), desk=$('gitDesk'), list=$('gitList'), code=$('gitCode');
  const filesSelected={working:new Set(),staged:new Set()};
+ let autoStage=false;
+ const exclusions=new Map();
+ const autoKey=()=> 'foxhub-git-auto-'+repo.id;
+ const selectionKey=()=>JSON.stringify([repo.id,state.branch]);
+ const privatePath=f=>/(?:^|\/)(?:\.env(?:\..*)?|\.npmrc|\.netrc|id_(?:rsa|dsa|ed25519|ecdsa)|credentials(?:\.json)?|[^/]*\.(?:pem|key|p12|pfx))$/i.test(f.path);
+ const selectable=f=>!f.blocked&&!(autoStage&&f.partial);
+ const selectedForCommit=side=>state[side].filter(f=>selectable(f)&&filesSelected[side].has(f.path));
+ const commitFiles=()=>autoStage?[...selectedForCommit('staged'),...selectedForCommit('working')]:state.staged;
+ function resetSelection(){
+   const skipped=exclusions.get(selectionKey());
+   for(const side of ['staged','working']){
+     const picked=filesSelected[side];
+     picked.clear();
+     if(autoStage&&!state.blocked)for(const f of state[side]){
+       if(selectable(f)&&!privatePath(f)&&!skipped?.has(f.path))picked.add(f.path);
+     }
+   }
+ }
  const messages=new Map(), short=id=>id?.slice(0,8)||'', label={M:'变更',D:'删除',A:'新增','?':'未跟踪',T:'类型改变',U:'冲突'};
  const kinds=[['modified','变更'],['added','新增'],['deleted','删除']];
  const kindOf=f=>f.code==='D'?'deleted':['A','?','C'].includes(f.code)?'added':'modified';
@@ -39,19 +57,25 @@
    const live=!!state&&!busy, writable=live&&!state.blocked;
    button('gitClose',!busy);button('gitAdd',!busy&&paired);button('gitRefresh',!busy);
    button('gitRemove',!busy&&repo);button('gitRepos',!busy);
-   const push=state?.push, n=state?.staged.length||0;
-   const reason=state?.blocked||(!n?'请先暂存要提交的文件':state.staged.some(f=>f.blocked)?'暂存区含特殊路径，请在本机检查':'');
+   const push=state?.push, files=state?commitFiles():[], n=files.length;
+   const reason=state?.blocked||(!n?(autoStage?'请勾选要提交的文件':'请先暂存要提交的文件'):state.staged.some(f=>f.blocked)?'暂存区含特殊路径，请在本机检查':'');
    const remote=push?.reason||(!push?'请刷新仓库状态':'');
    const pushReason=remote||(!state?.head?'请先创建一次提交':!push.publish&&!push.ahead?'已同步，没有待推送的提交':'');
    button('gitPush',writable&&!pushReason);
    button('gitCommit',writable&&!reason);
    button('gitCommitPush',writable&&!reason&&!remote);
    button('gitSuggestions',live);
+   button('gitAuto',live);
+   $('gitCommit').textContent=autoStage?'提交所选':'提交已暂存';
+   $('gitAutoCount').textContent=autoStage?'已选 '+n+' 个文件':'手动管理暂存区';
    $('gitPush').title=pushReason||'核对并推送到 '+push.name;
    $('gitPushText').textContent=push?.publish&&state?.head?'发布分支':push?.ahead?'推送 ('+push.ahead+')':'推送';
-   $('gitCommit').title=reason||'核对全部 '+n+' 个已暂存文件并提交到本地';
-   $('gitCommitPush').title=reason||remote||'提交全部已暂存文件并推送到 '+push.name;
-   $('gitHint').textContent=reason||'将提交全部 '+n+' 个已暂存文件'+($('gitMessage').value.trim()?'':'，确认时请填写说明');
+   const scope=autoStage?'所选 '+n+' 个文件':'全部 '+n+' 个已暂存文件';
+   $('gitCommit').title=reason||'核对'+scope+'并提交到本地';
+   $('gitCommitPush').title=reason||remote||'提交'+scope+'并推送到 '+push.name;
+   const hidden=autoStage&&activeKind?files.filter(f=>!visible(f)).length:0;
+   $('gitHint').textContent=reason||(hidden?'包含其他栏的 '+hidden+' 个已选文件':
+     (autoStage?'确认后将自动暂存':'将提交'+scope)+($('gitMessage').value.trim()?'':'，说明可稍后填写'));
    filters.inert=busy||!state;
    $('gitMessage').disabled=!live;
    list.inert=busy;
@@ -122,7 +146,7 @@
  async function loadRepo(id){
    repo=repos.find(r=>r.id===id)||repos[0];state=null;tab='local';detail=null;log=[];
    activeKind='';filters.hidden=true;
-   clearView();choices();list.replaceChildren();$('gitWrite').hidden=true;
+   clearView();choices();list.replaceChildren();$('gitWrite').hidden=$('gitAutoBar').hidden=true;
    $('gitEmpty').hidden=!!repo;desk.hidden=!repo;
    if(!repo){
      $('gitEmpty').innerHTML=icon('branch')+'<h2>关联本群的第一个仓库</h2><p>选择本机 Git 仓库，查看文件差异、提交历史和待推送的更改。</p><button class="primary" id="gitFirst">关联本地仓库</button>';
@@ -152,7 +176,9 @@
    track.title=track.textContent+'。基于本地记录，推送前会连接远端核实。';
    renderDrafts(state.drafts||[]);
    $('gitLocal').textContent='本地更改 '+new Set([...staged,...working].map(f=>f.path)).size;
-   filesSelected.working.clear();filesSelected.staged.clear();
+   autoStage=!!state.automatic&&loadDraft(autoKey())!==false;
+   $('gitAuto').checked=autoStage;
+   resetSelection();
    if(tab==='history')await showLog();
    else renderLocal(before);
  }
@@ -199,6 +225,12 @@
    });
  };
  $('gitRepos').onchange=e=>perform('正在切换仓库…',()=>loadRepo(e.target.value));
+ $('gitAuto').onchange=()=>{
+   if(!state||busy)return;
+   autoStage=$('gitAuto').checked;
+   saveDraft(autoKey(),autoStage);
+   resetSelection();renderLocal(selected);controls();
+ };
  // Only explicit edits enter messages. Even an intentional empty edit outranks a suggestion.
  let draftTimer,checkingDrafts=false;
  function renderDrafts(drafts){
@@ -242,13 +274,17 @@
  };
  function renderFile(side,f,i){
      const at=f.path.lastIndexOf('/'),name=shownPath(f.path.slice(at+1)),folder=shownPath(f.path.slice(0,at+1));
-     const disabled=side==='history'||f.blocked||state.blocked;
-     const badge=side==='staged'&&deletedOnDisk.has(f.path)?'磁盘已删':f.code==='U'?'冲突':f.partial?'部分已暂存':'';
-     const title=esc(shownPath(f.path)+' · '+(label[f.code]||f.code)+(badge?' · '+badge:''));
+     const disabled=side==='history'||!selectable(f)||state.blocked;
+     const badge=side==='staged'&&deletedOnDisk.has(f.path)?'磁盘已删':f.code==='U'?'冲突':
+       f.partial?(autoStage?'保留分段':'部分已暂存'):autoStage&&side!=='history'&&privatePath(f)?'可能敏感':'';
+     const hint=autoStage&&f.partial?' · 已有暂存版本，若要替换，请关闭自动暂存后手动处理':
+       side!=='history'&&f.code!=='?'?' · 已跟踪文件不受忽略规则影响':'';
+     const title=esc(shownPath(f.path)+' · '+(label[f.code]||f.code)+(badge?' · '+badge:'')+hint);
      return '<div class="gitFile" data-side="'+side+'" data-row="'+i+'" title="'+title+'">'+
        (side==='history'?'':'<input type="checkbox" aria-label="选择 '+title+'"'+(disabled?' disabled':'')+(filesSelected[side].has(f.path)?' checked':'')+'>')+
        '<button class="gitFilename"><b data-kind="'+esc(f.code)+'">'+esc(f.code)+'</b><span>'+esc(name)+(folder?'<small>'+esc(folder)+'</small>':'')+'</span>'+(badge?'<em>'+badge+'</em>':'')+'</button>'+
-       (disabled?'':'<button class="gitOne" title="'+(side==='working'?'暂存文件':'取消暂存')+'" aria-label="'+(side==='working'?'暂存 ':'取消暂存 ')+title+'">'+(side==='working'?'+':'−')+'</button>')+'</div>';
+       (!disabled&&side==='working'&&f.code==='?'&&!f.partial?'<button class="gitMore" title="添加到 .gitignore 或 exclude" aria-label="忽略 '+title+'">⋯</button>':'')+
+       (disabled||autoStage?'':'<button class="gitOne" title="'+(side==='working'?'暂存文件':'取消暂存')+'" aria-label="'+(side==='working'?'暂存 ':'取消暂存 ')+title+'">'+(side==='working'?'+':'−')+'</button>')+'</div>';
  }
  function renderFiles(side,files){
    const groups=buckets(files);
@@ -261,28 +297,37 @@
  }
  function renderLocal(before){
    tab='local';detail=null;$('gitWrite').hidden=false;pressed('gitLocal',true);pressed('gitHistory',false);
+   $('gitAutoBar').hidden=!state.automatic;
    renderFilters([...state.working,...state.staged]);
    list.innerHTML=['staged','working'].map(side=>{
      const files=state[side],count=files.filter(visible).length;
-     const name=side==='working'?'工作区':'已暂存';
+     if(autoStage&&!count&&(side==='staged'||state.staged.some(visible)))return '';
+     const name=side==='working'?(autoStage?'工作区改动':'工作区'):'已暂存';
      const total=activeKind?count+' / '+files.length:count;
-     return '<section data-set="'+side+'"><div class="gitSet"><input type="checkbox" aria-label="全选'+name+'可见文件"><b>'+name+' <small>'+total+'</small></b><button></button></div>'+
+     return '<section data-set="'+side+'"><div class="gitSet"><input type="checkbox" aria-label="全选'+name+'可见文件"><b>'+name+' <small>'+total+'</small></b>'+(autoStage?'':'<button></button>')+'</div>'+
        renderFiles(side,files)+(count?'':'<p>'+(activeKind?'此栏没有文件':side==='working'?'没有未暂存的更改':'勾选工作区文件，再点「暂存所选」')+'</p>')+'</section>';
    }).join('');
    syncSelection();
-   const side=['working','staged'].find(k=>k===before?.side&&state[k].some(f=>visible(f)&&f.path===before.path)) ||
-     (state.working.some(visible)?'working':'staged');
-   const file=state[side].find(f=>visible(f)&&f.path===before?.path)||state[side].find(visible);
+   const sides=['working','staged'];
+   const picked=k=>state[k].find(f=>visible(f)&&filesSelected[k].has(f.path));
+   const side=sides.find(k=>k===before?.side&&state[k].some(f=>visible(f)&&f.path===before.path)) ||
+     (autoStage&&sides.find(picked)) || (state.working.some(visible)?'working':'staged');
+   const file=state[side].find(f=>visible(f)&&f.path===before?.path)||(autoStage&&picked(side))||state[side].find(visible);
    if(file)void view(side,file,false);
    else clearView('工作区干净，可以在「提交历史」里审阅之前的修改。');
  }
- const pickedFiles=side=>state[side].filter(f=>visible(f)&&!f.blocked&&filesSelected[side].has(f.path));
+ const pickedFiles=side=>selectedForCommit(side).filter(visible);
+ const bulkEligible=f=>selectable(f)&&(!autoStage||!privatePath(f));
  function syncSelection(){
    for(const section of list.querySelectorAll('[data-set]')){
-     const side=section.dataset.set,picked=pickedFiles(side).length,all=section.querySelector('input'),action=section.querySelector('button');
-     const count=state[side].filter(f=>visible(f)&&!f.blocked).length;
+     const side=section.dataset.set,picked=pickedFiles(side).filter(bulkEligible).length,all=section.querySelector('input'),action=section.querySelector('.gitSet button');
+     const count=state[side].filter(f=>visible(f)&&bulkEligible(f)).length;
      all.checked=!!count&&picked===count;all.indeterminate=!!picked&&!all.checked;
      all.disabled=!count||!!state.blocked;
+     if(autoStage){
+       all.title='只切换本栏可见的普通文件，可能敏感的文件请逐个勾选';
+       continue;
+     }
      action.textContent=side==='working'?'暂存所选':'取消暂存';
      if(picked)action.textContent+=' ('+picked+')';
      action.disabled=!picked||!!state.blocked;
@@ -304,18 +349,25 @@
    const row=e.target.closest('.gitFile');
    for(const el of row?[row]:section.querySelectorAll('.gitFile')){
      const f=state[side][el.dataset.row];
-     if(f.blocked)continue;
+     if(!selectable(f)||(!row&&!bulkEligible(f)))continue;
      el.querySelector('input').checked=e.target.checked;
      if(e.target.checked)set.add(f.path);else set.delete(f.path);
+     if(autoStage){
+       const key=selectionKey();
+       if(!exclusions.has(key))exclusions.set(key,new Set());
+       if(e.target.checked)exclusions.get(key).delete(f.path);
+       else exclusions.get(key).add(f.path);
+     }
    }
-   syncSelection();
+   syncSelection();controls();
  };
  list.onclick=e=>{
    const btn=e.target.closest('button');if(!btn||busy)return;
    const row=btn.closest('.gitFile');
    if(row){
      const side=row.dataset.side,file=(side==='history'?detail.files:state[side])[row.dataset.row];
-     if(btn.classList.contains('gitOne'))void change(side,[file]);
+     if(btn.classList.contains('gitMore'))void ignoreFile(file);
+     else if(btn.classList.contains('gitOne'))void change(side,[file]);
      else void view(side,file,true);
    }else if(btn.closest('.gitSet')){
      const side=btn.closest('[data-set]').dataset.set;
@@ -329,8 +381,21 @@
      const rows=groups.get(key);
      if(!rows.length)return '';
      return '<h3 class="gitKindHeading" data-filter="'+key+'">'+name+' · '+rows.length+'</h3><ul>'+
-       rows.map(i=>'<li>'+esc(shownPath(files[i].path))+(staged&&deletedOnDisk.has(files[i].path)?' <span class="danger">磁盘已删，暂存版本仍会提交</span>':'')+'</li>').join('')+'</ul>';
+       rows.map(i=>'<li>'+esc(shownPath(files[i].path))+(staged&&files[i].code!=='D'&&deletedOnDisk.has(files[i].path)?' <span class="danger">磁盘已删，暂存版本仍会提交</span>':'')+'</li>').join('')+'</ul>';
    }).join('')+'</div>';
+ }
+ async function ignoreFile(file){
+   const html='<p>仅忽略此路径，保留磁盘上的文件。</p><pre>'+esc(shownPath(file.path))+'</pre>'+
+     (file.path==='.gitignore'?'':'<label class="gitIgnoreChoice"><input type="radio" name="ignore" value="gitignore">添加到 .gitignore<small>写入仓库根目录，提交规则后对团队生效。</small></label>')+
+     '<label class="gitIgnoreChoice"><input type="radio" name="ignore" value="exclude" checked>添加到 exclude<small>写入 .git/info/exclude，仅本机生效。</small></label>';
+   if(!await ask('忽略未跟踪的文件',html,'添加规则'))return;
+   const where=$('gitDetails').querySelector('input:checked').value;
+   await perform('正在写入忽略规则…',async()=>{
+     const result=await call('ignore',{file,where});
+     await refresh();
+     if(!result.ignored)throw Error('规则已写入，但文件仍可见，请检查子目录的忽略规则。');
+     return where==='gitignore'?'已添加到 .gitignore，提交该文件后规则可共享。':'已添加到本机 exclude。';
+   });
  }
  async function change(side,files){
    const stage=side==='working',partial=files.filter(f=>f.partial);
@@ -356,16 +421,23 @@
      (plan.count?'<ul class="gitReview">'+plan.commits.map(c=>'<li>'+summary(c)+'</li>').join('')+'</ul>':'');
  }
  function commit(push){
-   return perform(push?'正在核对暂存区和远端…':'正在核对暂存区…',async()=>{
-     const {author,plus,minus,binary,token,plan}=await call('review',{push});
+   return perform(push?'正在核对文件和远端…':'正在核对文件…',async()=>{
+     const files=commitFiles();
+     const paths=side=>selectedForCommit(side).map(({path,key})=>({path,key}));
+     const auto=autoStage?{working:paths('working'),staged:paths('staged')}:undefined;
+     const {author,plus,minus,binary,token,plan,automatic}=await call('review',{push,auto});
+     if(auto&&!automatic)throw Error('请更新 FoxHub 服务后使用自动暂存。');
      if(push&&!plan)throw Error('请更新 FoxHub 服务后使用提交并推送。');
      const stats='<p>作者 '+esc(author)+'</p><p>新增 '+plus+' 行 · 删除 '+minus+' 行'+(binary?' · 二进制文件 '+binary+' 个':'')+'</p>';
      const editor='<label for="gitEdit">提交说明（必填）</label><textarea id="gitEdit" rows="4" maxlength="10000" required placeholder="简要说明这次改动…"></textarea>';
-     const title='提交全部 '+state.staged.length+' 个已暂存文件'+(push?'并推送 '+(plan.count+1)+' 个提交':'')+'？';
-     const partial=state.working.filter(f=>f.partial).length;
+     const title=(auto?'提交所选 '+files.length+' 个文件':'提交全部 '+files.length+' 个已暂存文件')+(push?'并推送 '+(plan.count+1)+' 个提交':'')+'？';
+     const included=new Set(files.map(f=>f.path));
+     const partial=state.working.filter(f=>f.partial&&included.has(f.path)).length;
      const html=context()+stats+editor+(push?pushDetails(plan,true):'')+
+       (auto?'<p>自动暂存 '+auto.working.length+' 个文件，采用 '+auto.staged.length+' 个暂存版本。未选文件维持原状。</p>':'')+
+       (auto&&files.some(privatePath)?'<p><b class="danger">包含可能敏感的文件，请先核对是否适合提交。</b></p>':'')+
        (partial?'<p><b class="danger">'+partial+' 个已暂存文件还有未暂存的改动，提交只包含暂存版本。</b></p>':'')+
-       fileList(state.staged,true)+'<p>未暂存的改动留在工作区。'+(push?'推送失败时保留本地提交，可稍后单独推送。':'')+'</p>';
+       fileList(files,true)+'<p>'+(auto?'':'未暂存的改动留在工作区。')+(push?'推送失败时保留本地提交，可稍后单独推送。':'')+'</p>';
      if(!await ask(title,html,push?'确认提交并推送':'确认提交',()=>{
        const input=$('gitEdit');
        input.value=$('gitMessage').value;
@@ -376,7 +448,7 @@
      const message=$('gitEdit').value.trim();
      if(!message)throw Error('请填写提交说明。');
      notice(push?'正在核对远端、提交并推送…':'正在提交…');
-     const result=await call(push?'commit-push':'commit',{message,token,push_token:plan?.token,draft_seq:state.drafts[0]?.seq});
+     const result=await call(push?'commit-push':'commit',{message,token,auto,push_token:plan?.token,draft_seq:state.drafts[0]?.seq});
      messages.delete(repo.id);$('gitMessage').value='';
      const local='已在本地提交'+(typeof result.committed==='string'?' '+short(result.committed):'');
      const outcome=result.pushed?local+'，已推送到 '+destinationOf(plan)+'。':local+
@@ -405,7 +477,7 @@
    list.scrollTop=0;
  }
  async function showLog(){
-   tab='history';$('gitWrite').hidden=true;pressed('gitLocal',false);pressed('gitHistory',true);
+   tab='history';$('gitWrite').hidden=$('gitAutoBar').hidden=true;pressed('gitLocal',false);pressed('gitHistory',true);
    activeKind='';filters.hidden=true;
    clearView('正在读取历史…');list.replaceChildren();
    log=(await call('history')).commits;

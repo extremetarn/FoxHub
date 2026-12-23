@@ -38,6 +38,14 @@
 .gitTabs{justify-content:space-evenly;padding:0 10px}
 .gitTabs button{border-radius:0;height:100%;flex:1;color:var(--muted);border-bottom:2px solid transparent;padding:6px}
 .gitTabs button[aria-pressed=true]{color:#6244c4;border-color:var(--ac);font-weight:600}
+#gitAutoBar,#gitAutoBar label{display:flex;align-items:center;gap:7px;font-size:12px}
+#gitAutoBar{padding:8px 14px 0;justify-content:space-between}
+#gitAutoBar label{cursor:pointer;font-weight:600}
+#gitAutoBar small{font-size:12px}
+#gitAuto{appearance:none;background:#aaaabb;border-radius:12px;width:28px;height:16px;margin:0;padding:2px;cursor:pointer}
+#gitAuto:checked{background:var(--ac)}
+#gitAuto:before{display:block;content:"";width:12px;height:12px;border-radius:50%;background:white;transition:transform .15s ease}
+#gitAuto:checked:before{transform:translateX(12px)}
 #gitKinds{flex:none;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:10px 12px;border-bottom:1px solid var(--edge)}
 [data-filter=modified]{--kind:#315da3;--tint:#e1ecfe}
 [data-filter=added]{--kind:#147251;--tint:#d9f4e8}
@@ -68,7 +76,11 @@
 .gitFilename b:is([data-kind=A],[data-kind="?"]){background:#d8f5e9;color:#1c7655}
 .gitFilename b:is([data-kind=D],[data-kind=U]){background:#fee3e6;color:#ad384b}
 .gitFilename em{font-size:11px;background:#ffefd0;color:#84560a;font-style:normal;padding:0 3px;border-radius:3px;margin-left:auto;flex:none}
-#gitList .gitOne{flex:none;width:26px;height:26px;padding:0;font-size:18px;color:#625392}
+#gitList .gitOne,#gitList .gitMore{flex:none;width:26px;height:26px;padding:0;font-size:18px;color:#625392}
+#gitDetails .gitIgnoreChoice{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:2px 8px;border:1px solid var(--edge);border-radius:10px;padding:10px 12px;cursor:pointer}
+#gitDetails .gitIgnoreChoice:has(:checked){border-color:#ad9eef;background:#f6f4ff}
+#gitDetails .gitIgnoreChoice input{margin:0;padding:0;accent-color:var(--ac);width:15px;height:15px}
+.gitIgnoreChoice small{grid-column:2;font-weight:400}
 #gitWrite{flex:none;padding:10px 12px 12px;display:grid;gap:6px;background:white;border-top:1px solid var(--edge)}
 #gitMessage,#gitEdit{resize:none;font-size:13px;line-height:1.55;padding:7px 9px;max-height:min(120px,15dvh)}
 .gitCaption,.gitActions{display:flex;align-items:center;gap:6px}
