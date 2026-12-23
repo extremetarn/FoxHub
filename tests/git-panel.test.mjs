@@ -6,7 +6,7 @@ import { existsSync, linkSync, mkdirSync, readdirSync, writeFileSync, readFileSy
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { fixture } from './fixture.mjs';
-import { cloneSource, networkProblem, remoteEnvironment, remoteProfile } from '../git-remote.mjs';
+import { cloneSource, networkProblem, remoteEnvironment, remoteLogin, remoteProfile } from '../git-remote.mjs';
 
 test('Git filters count unique paths per type, preserve original indices and limit bulk actions to visible files',()=>{
   const src=readFileSync(join(import.meta.dirname,'../panel/git.js'),'utf8');
@@ -87,8 +87,8 @@ test('the panel allows writing the message at review, gates push separately and 
 });
 
 const run = (root,...args) => execFileSync('git',['-C',root,...args],{windowsHide:true,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
-async function setup(t, members=async()=>({omit:['codex','zcode']})) {
-  const f = await fixture();
+async function setup(t, members=async()=>({omit:['codex','zcode']}),options) {
+  const f = await fixture(options);
   t.after(f.close);
   const root = join(f.dir,'本地 repo'), other = join(f.dir,'remote.git');
   mkdirSync(root);
@@ -743,4 +743,209 @@ test('clone handles authentication failures and cancellation without storing sec
   assert.deepEqual((await request('list')).repos,[]);
   assert.ok(!existsSync(join(f.dir,'download')));
   assert.ok(!readdirSync(f.dir).some(s=>s.startsWith('.foxhub-clone-')));
+});
+
+async function syncFixture(t){
+  const local=await setup(t);
+  const {f,git,other,request,status,write,add}=local;
+  write('base','one\n');git('add','base');git('commit','-m','base');
+  git('push','-u','origin','main');
+  await add();
+  const peerRoot=join(f.dir,'peer');
+  git('clone',other,peerRoot);
+  const peer=(...args)=>run(peerRoot,...args);
+  peer('config','user.name','Peer');peer('config','user.email','peer@example.invalid');
+  peer('config','commit.gpgsign','false');peer('config','core.hooksPath',join(f.dir,'hooks'));
+  const send=(file='added',text='peer\n')=>{
+    writeFileSync(join(peerRoot,file),text);
+    peer('add',file);peer('commit','-m','peer update');peer('push','origin','HEAD');
+  };
+  const action=async(op,data={},expected=200)=>request(op,{index:(await status()).index,request_id:crypto.randomUUID(),...data},expected);
+  const remote=await action('remote',{remote:'origin'});
+  return {...local,peer,send,action,remote};
+}
+
+test('branch management fetches without touching files, tracks, creates and switches local branches',async t=>{
+  const {root,peer,send,action,remote,git,write}=await syncFixture(t);
+  peer('switch','-c','feature/中文');
+  send('topic');
+  write('unsaved','stay');
+  await action('fetch',{...remote,identity:'stale'},409);
+  await action('fetch',remote);
+  assert.equal(readFileSync(join(root,'unsaved'),'utf8'),'stay');
+  const listing=await action('branches');
+  assert.ok(listing.tracking.some(b=>b.remote==='origin'&&b.name==='feature/中文'));
+  assert.equal(listing.local.length,1);
+  const main=listing.local[0];
+  const track={...remote,action:'track',name:'feature/中文'};
+  await action('branch',track,409);
+  await action('update-preview',{mode:'merge'},409);
+  unlinkSync(join(root,'unsaved'));
+  await action('branch',track);
+  assert.equal(git('branch','--show-current'),'feature/中文');
+  assert.equal(git('rev-parse','--abbrev-ref','@{upstream}'),'origin/feature/中文');
+  assert.ok(existsSync(join(root,'topic')));
+  await action('branch',track,409);
+  await action('branch',{action:'switch',name:'main',head:'stale'},409);
+  await action('branch',{action:'switch',name:'main',head:main.head});
+  assert.equal(git('rev-parse','HEAD'),main.head);
+  await action('branch',{action:'create',name:'work/next'});
+  assert.equal(git('branch','--show-current'),'work/next');
+  git('switch','--detach','HEAD');
+  await action('branch',{action:'switch',name:'main',head:main.head});
+  assert.equal(git('branch','--show-current'),'main');
+  for(const name of ['-force','../evil','a:bad','HEAD','my branch','a\nb'])await action('branch',{action:'create',name},400);
+  assert.equal(git('status','--porcelain'),'');
+});
+
+test('reviewed update fast forwards only to the reviewed ref and rejects changed files, tips or mode',async t=>{
+  const {root,git,peer,send,action,remote,write}=await syncFixture(t);
+  const before=git('rev-parse','HEAD');
+  send('first');
+  const p=await action('update-preview',{mode:'rebase'});
+  assert.equal(p.behind,1);assert.equal(p.ahead,0);assert.equal(p.commits[0].subject,'peer update');
+  assert.equal(git('rev-parse','HEAD'),before);
+  await action('update',{...p,mode:'merge'},409);
+  write('extra','test');
+  await action('update',p,409);
+  unlinkSync(join(root,'extra'));
+  send('second');
+  await action('fetch',remote);
+  await action('update',p,409);
+  assert.equal(git('rev-parse','HEAD'),before);
+  const next=await action('update-preview',{mode:'merge'});
+  assert.equal(next.behind,2);
+  const updated=await action('update',next);
+  assert.equal(updated.result,'ff');
+  assert.equal(git('rev-parse','HEAD'),peer('rev-parse','HEAD'));
+  assert.equal((await action('update-preview',{mode:'merge'})).behind,0);
+});
+
+for(const mode of ['merge','rebase'])test('reviewed '+mode+' integrates diverged history locally and pauses on conflicts',async t=>{
+  const {root,git,peer,send,action,write}=await syncFixture(t);
+  send('incoming');write('local','local\n');git('add','local');git('commit','-m','outgoing');
+  const old=git('rev-parse','HEAD'),upstream=peer('rev-parse','HEAD');
+  const review=await action('update-preview',{mode});
+  assert.equal(review.ahead,1);assert.equal(review.behind,1);
+  assert.equal((await action('update',review)).result,mode);
+  assert.equal(git('rev-parse','HEAD^'),mode==='merge'?old:upstream);
+  if(mode==='merge')assert.equal(git('rev-parse','HEAD^2'),upstream);
+  assert.equal(git('rev-parse','origin/main'),upstream);
+  assert.ok(existsSync(join(root,'incoming'))&&existsSync(join(root,'local')));
+  assert.equal(git('status','--porcelain'),'');
+  send('base','remote version\n');
+  write('base','local version\n');git('add','base');git('commit','-m','conflict');
+  const before=git('rev-parse','HEAD');
+  const preview=await action('update-preview',{mode});
+  const paused=await action('update',preview,409);
+  assert.match(paused.error,/冲突/);
+  assert.match(git('status','--porcelain'),/UU base/);
+  await action('branch',{name:'another',action:'create'},409);
+  git(mode,'--abort');
+  assert.equal(git('rev-parse','HEAD'),before);
+});
+
+test('rebase stops before an ignored local file could be replaced by incoming history',async t=>{
+  const {root,git,send,action,write}=await syncFixture(t);
+  send('incoming.txt','remote\n');
+  write('.git/info/exclude','/incoming.txt\n');
+  write('incoming.txt','local\n');
+  write('new','outgoing');git('add','new');git('commit','-m','local');
+  const head=git('rev-parse','HEAD');
+  const plan=await action('update-preview',{mode:'rebase'});
+  const stopped=await action('update',plan,409);
+  assert.match(stopped.error,/忽略/);
+  assert.equal(readFileSync(join(root,'incoming.txt'),'utf8'),'local\n');
+  assert.equal(git('rev-parse','HEAD'),head);
+});
+
+test('login preferences are scoped to protocol, host and port, without disabling TLS for any host',()=>{
+  const url='http://git.example.invalid:8123',profile=remoteProfile(url+'/team/app');
+  const alice={origin:url,username:'alice',allow_http:true};
+  const env={};
+  remoteEnvironment(env,profile,true,remoteLogin(profile,alice));
+  assert.equal(env.GCM_ALLOW_UNSAFE_REMOTES,'true');
+  assert.equal(env.GCM_INTERACTIVE,'auto');
+  assert.match(env.GCM_NAMESPACE,/^foxhub-/);
+  const second={};
+  remoteEnvironment(second,profile,true,remoteLogin(profile,{...alice,username:'bob'}));
+  assert.notEqual(env.GCM_NAMESPACE,second.GCM_NAMESPACE);
+  for(const origin of [url+'0','https://git.example.invalid:8123','http://other.invalid:8123'])
+    assert.throws(()=>remoteLogin(profile,{...alice,origin}),e=>e.status===409);
+  assert.throws(()=>remoteLogin(profile,{...alice,allow_http:false}),e=>e.status===400);
+  assert.throws(()=>remoteLogin(profile,{...alice,username:'user:password'}),e=>e.status===400);
+  assert.throws(()=>remoteLogin(remoteProfile('http://example@git.example.invalid:8123/x'),alice),e=>e.status===409);
+  const tls=remoteProfile('https://git.example.invalid/x');
+  const secure={};
+  remoteEnvironment(secure,tls,true,remoteLogin(tls,{...alice,origin:tls.origin}));
+  assert.equal(secure.GCM_ALLOW_UNSAFE_REMOTES,'false');
+  assert.equal(secure.GIT_SSL_NO_VERIFY,undefined);
+  const anonymous={GCM_INTERACTIVE:'Never'};
+  remoteEnvironment(anonymous,profile,true);
+  assert.equal(anonymous.GCM_INTERACTIVE,'Never');
+  assert.equal(anonymous.GCM_ALLOW_UNSAFE_REMOTES,'false');
+});
+
+test('isolated smart HTTP authenticates clone, fetch and reviewed push with distinct usernames on one host',async t=>{
+  const {createServer}=await import('node:http');
+  const {f,request,git,write,other}=await setup(t,undefined,{isolateGit:true});
+  write('readme','source\n');git('add','readme');git('commit','-m','start');git('push','origin','main');
+  const config=join(f.dir,'.gitconfig');
+  const setting=(key,value)=>git('config','--file',config,'--add',key,value);
+  setting('credential.helper','');
+  // Fake helper returns a test password for the username Git actually requested.
+  setting('credential.helper','!f() { test "$1" = get || exit 0; while read line; do case "$line" in username=alice) echo password=test-alice;; username=bob) echo password=test-bob;; esac; done; }; f');
+  setting('http.proxy','');setting('http.extraHeader','');
+  const baseline=readFileSync(config,'utf8');
+  const users=[];
+  const server=createServer(async (req,res)=>{
+    const user=['alice','bob'].find(n=>req.headers.authorization==='Basic '+Buffer.from(n+':test-'+n).toString('base64'));
+    if(!user){res.writeHead(401,{'WWW-Authenticate':'Basic realm="fixture"'});return res.end();}
+    users.push(user);
+    const url=new URL(req.url,'http://localhost');
+    if(!/^\/remote\.git\/(info\/refs|git-upload-pack|git-receive-pack)$/.test(url.pathname)){res.writeHead(404);return res.end();}
+    const data=[];for await(const chunk of req)data.push(chunk);
+    const input=Buffer.concat(data);
+    const env={...process.env,GIT_HTTP_EXPORT_ALL:'1',GIT_PROJECT_ROOT:f.dir,PATH_INFO:url.pathname,
+      QUERY_STRING:url.search.slice(1),REQUEST_METHOD:req.method,CONTENT_TYPE:req.headers['content-type']||'',
+      CONTENT_LENGTH:String(input.length),REMOTE_USER:user,REMOTE_ADDR:'127.0.0.1'};
+    const bytes=execFileSync('git',['http-backend'],{env,input,windowsHide:true,cwd:f.dir});
+    const end=bytes.indexOf('\r\n\r\n');
+    for(const line of bytes.subarray(0,end).toString().split('\r\n')){
+      const i=line.indexOf(':');res.setHeader(line.slice(0,i),line.slice(i+1).trim());
+    }
+    res.end(bytes.subarray(end+4));
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const origin='http://127.0.0.1:'+server.address().port;
+  const clone={url:origin+'/remote.git',name:'checkout',parent:f.dir,request_id:crypto.randomUUID()};
+  const alice={origin,username:'alice',allow_http:true},bob={...alice,username:'bob'};
+  const rewrite='url.'+origin+'0/.insteadOf';
+  setting(rewrite,origin+'/');
+  await request('clone',{...clone,account:alice},409);
+  git('config','--file',config,'--remove-section','url.'+origin+'0/');
+  await request('clone',clone,502);
+  assert.deepEqual(users,[]);
+  const {repo}=await request('clone',{...clone,account:alice});
+  assert.deepEqual([...new Set(users)],['alice']);
+  assert.equal(run(repo.root,'remote','get-url','origin'),clone.url);
+  const status=()=>request('status',{repo_id:repo.id});
+  const op=async (name,opts,code)=>request(name,{repo_id:repo.id,index:(await status()).index,request_id:crypto.randomUUID(),...opts},code);
+  users.length=0;
+  const remote=await op('remote',{remote:'origin'});
+  await op('fetch',{...remote,account:bob});
+  assert.deepEqual([...new Set(users)],['bob']);
+  const local=(...args)=>run(repo.root,...args);
+  writeFileSync(join(repo.root,'file'),'update\n');local('add','file');
+  local('-c','user.name=Tester','-c','user.email=panel@example.invalid','-c','commit.gpgsign=false','commit','-m','publish');
+  const {token}=await op('preview',{account:alice});
+  await op('push',{token,account:bob},409);
+  users.length=0;
+  await op('push',{token,account:alice});
+  assert.deepEqual([...new Set(users)],['alice']);
+  assert.equal(run(other,'rev-parse','main'),local('rev-parse','HEAD'));
+  assert.equal(readFileSync(config,'utf8'),baseline);
+  for(const path of [join(repo.root,'.git','config'),join(f.dir,'http.log')])
+    assert.doesNotMatch(readFileSync(path,'utf8'),/test-alice|test-bob/);
 });

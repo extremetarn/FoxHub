@@ -7,7 +7,8 @@ import { appendFile, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, realpat
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, parse, relative } from 'node:path';
 import { promisify, TextDecoder } from 'node:util';
-import { cloneSource, networkJobs, networkProblem, remoteEnvironment, remoteProfile, transfer } from './git-remote.mjs';
+import { cloneSource, networkJobs, networkProblem, remoteEnvironment, remoteLogin, remoteProfile, transfer } from './git-remote.mjs';
+import { gitSync } from './git-sync.mjs';
 
 const run = promisify(execFile);
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -27,7 +28,7 @@ function gitError(e, network) {
   if (e.killed) fail(504, 'Git 操作超时，结果待核实。请先刷新状态再操作。');
   if (e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') fail(413, 'Git 输出过大，请在本地 Git 中查看。');
   const err = String(e.stderr || '');
-  const problem=network&&networkProblem(err,network.profile,network.phase);
+  const problem=network&&networkProblem(err,network.profile,network.phase,network.login);
   if (problem) fail(502,problem);
   if (/index\.lock|cannot lock ref/i.test(err)) fail(409, 'Git 正在被其他进程使用，请稍后刷新。');
   if (/unknown (?:option|switch)|unrecognized argument/i.test(err)) fail(422,'本机 Git 不支持此操作，请安装较新版本的 Git。');
@@ -60,22 +61,32 @@ async function git(root, args, { input, timeout = 20000, network = false, allow 
   const prefix=['--no-pager','-C',root,'-c','core.quotepath=false','-c','color.ui=false','-c','core.fsmonitor=false'];
   if (network) {
     const {job,phase,profile}=network;
-    remoteEnvironment(env,profile,!!job);
+    const login=network.login=remoteLogin(profile,job?.account);
+    if(profile.protocol==='http'&&profile.embedded)
+      fail(409,'请先移除 HTTP 远端地址中的凭据或查询参数，再通过面板选择账号。');
+    remoteEnvironment(env,profile,!!job,login);
     // Curl measures an active transfer, excluding time spent in the
     // credential helper. A silent server must not use the whole MFA window.
     if (profile.protocol==='http'||profile.protocol==='https')
       prefix.push('-c','http.lowSpeedLimit=1','-c','http.lowSpeedTime=60');
-    if (job&&profile.protocol==='https') {
+    if (job&&(profile.protocol==='https'||login?.http)) {
       // An installed but unconfigured GCM can serve this command. Respect
       // existing helpers (including URL-specific enterprise configuration).
       const configured=await git(root,['config','--get-urlmatch','credential.helper',profile.matchUrl],{allow:[1]});
       if (!configured) prefix.push('-c','credential.helper=manager');
+      if (login?.username) prefix.push('-c','credential.username='+login.username,'-c','http.extraHeader=');
+      if (login?.http) prefix.push('-c','http.followRedirects=false','-c','credential.allowUnsafeRemotes=true');
       // Azure may conceal private repositories behind a 404 without a
       // challenge. Ask Git to consult its helper on the initial TLS request.
       if (profile.name==='Azure DevOps') prefix.push('-c','http.proactiveAuth=auto');
     }
-    if (profile.protocol==='http') prefix.push('-c','credential.helper=','-c','http.extraHeader=');
+    if (profile.protocol==='http'&&!login?.http) prefix.push('-c','credential.helper=','-c','http.extraHeader=');
     if (phase==='clone') {
+      if(login){
+        // Git can rewrite clone URLs via url.*.insteadOf before connecting.
+        const actual=(await git(root,['ls-remote','--get-url','--',args.at(-2)])).trim();
+        remoteLogin(remoteProfile(actual),job.account);
+      }
       env.GIT_ALLOW_PROTOCOL=profile.protocol;
       env.GIT_CEILING_DIRECTORIES=dirname(root);
       prefix.push('-c','protocol.ext.allow=never','-c','submodule.recurse=false');
@@ -246,9 +257,10 @@ async function status(repo) {
   const branch = meta.head === '(detached)' ? null : meta.head;
   const [ahead, behind] = (meta.ab || '+0 -0').split(' ').map(n => Math.abs(Number(n)));
   const flags = await Promise.all(operationFiles.map(name => stat(join(repo.gitDir,name))));
+  const detached = !branch&&!conflicts&&!flags.some(Boolean);
   const blocked = conflicts ? '存在未解决的冲突，请在本机处理。'
-    : !branch ? '当前处于分离 HEAD，请先在本机切换分支。'
-    : flags.some(Boolean) ? '有合并、变基等 Git 操作正在进行，请先在本机完成。' : '';
+    : flags.some(Boolean) ? '有合并、变基等 Git 操作正在进行，请先在本机完成。'
+    : detached ? '当前处于分离 HEAD，请在「分支」中切换或新建分支。' : '';
   const index = hash([head,branch,staged]);
   const indexed = new Set(staged.map(f=>f.path));
   for (let i = 0; i < working.length; i += 32) {
@@ -261,7 +273,7 @@ async function status(repo) {
       file.key = hash([index,file.path,file.code,info && [info.size,info.ctimeNs,info.mtimeNs,info.mode].map(String)]);
     }));
   }
-  return { head,branch,upstream:meta.upstream || null,ahead,behind,blocked,index,staged,working };
+  return { head,branch,detached,upstream:meta.upstream || null,ahead,behind,blocked,index,staged,working };
 }
 
 const diffFlags = ['--no-ext-diff','--no-textconv','--no-color','--no-renames','--unified=4','--ignore-submodules=all'];
@@ -328,14 +340,15 @@ async function pushTarget(repo, state) {
 async function pushAvailability(repo, state) {
   if (state.blocked) return { reason:state.blocked };
   try {
-    const {remote,target,tracking} = await pushTarget(repo,state);
+    const {remote,target,tracking,profile} = await pushTarget(repo,state);
+    const connection={remote,origin:profile.origin,protocol:profile.protocol};
     const name = remote+'/'+target.slice('refs/heads/'.length);
     const base = tracking && (await git(repo.root,['rev-parse','--verify','--quiet',tracking],{allow:[1]})).trim();
-    if (!base) return {name,publish:true};
-    if (!state.head) return {name,reason:'远端已有同名分支，请先在本机同步。'};
+    if (!base) return {...connection,name,publish:true};
+    if (!state.head) return {...connection,name,reason:'远端已有同名分支，请先在本机同步。'};
     const [ahead,behind] = base===state.head ? [0,0] :
       (await git(repo.root,['rev-list','--left-right','--count',state.head+'...'+base,'--'])).trim().split(/\s+/).map(Number);
-    return {name,ahead,behind,reason:behind?'本地落后 '+behind+' 个提交，请先同步。':''};
+    return {...connection,name,ahead,behind,reason:behind?'本地落后 '+behind+' 个提交，请先同步。':''};
   } catch (error) {
     return {reason:error.status===409?error.message:'无法确定推送目标，请检查本机远端配置。'};
   }
@@ -358,7 +371,7 @@ async function pushPlan(repo, state, withCommit=false, expectedIdentity,job) {
   const commits = await history(root,range);
   const count = commits.length < LOG_LIMIT ? commits.length : Number((await git(root,['rev-list','--count',range,'--'])).trim());
   return { remote, target, destination, base, count, commits, head:state.head, branch:state.branch,
-    token:hash([identity,state.head,base]), identity };
+    token:hash([identity,state.head,base,remoteLogin(profile,job?.account)]), identity };
 }
 
 async function pushReviewed(repo, plan, check, job) {
@@ -579,7 +592,9 @@ export function registerGitPanel({ db, route, requireGroup, stateDir }) {
   const drafts = commitDrafts(db);
   const busy = new Set();
   const jobs = networkJobs();
-  route('POST', /^\/panel-git\/(list|folders|add|clone|progress|cancel|remove|status|drafts|diff|stage|unstage|ignore|review|commit|commit-push|history|files|preview|push)$/, async (_role,m,_q,body,_raw,req,res) => {
+  const sync=gitSync({git,status,history,hash,pushTarget});
+  const syncOps=['branches','remote','fetch','branch','update-preview','update'];
+  route('POST', /^\/panel-git\/(list|folders|add|clone|progress|cancel|remove|status|drafts|diff|stage|unstage|ignore|review|commit|commit-push|history|files|preview|push|branches|remote|fetch|branch|update-preview|update)$/, async (_role,m,_q,body,_raw,req,res) => {
     const port = req.socket.localPort;
     const origin = 'http://'+req.headers.host;
     if (req.headers.authorization !== undefined || !['localhost:'+port,'127.0.0.1:'+port].includes(req.headers.host) ||
@@ -625,12 +640,13 @@ export function registerGitPanel({ db, route, requireGroup, stateDir }) {
     if (!bound) fail(404, '本群没有关联该仓库。');
     if (op === 'drafts') return {drafts:drafts.list(bound.id,body.revision)};
     const committing = op === 'commit' || op === 'commit-push';
-    const write = committing || ['remove','stage','unstage','ignore','push'].includes(op);
+    const write = committing || ['remove','stage','unstage','ignore','push','branch','fetch','update-preview','update'].includes(op);
     const key = process.platform === 'win32' ? bound.git_dir.toLowerCase() : bound.git_dir;
     if (write && busy.has(key)) fail(409,'该仓库正在执行 Git 操作，请稍后刷新。');
     if (write) busy.add(key);
     try {
-      if (body.request_id && (['preview','push','commit-push'].includes(op)||(op==='review'&&body.push===true)))
+      if (['fetch','update-preview'].includes(op)||(op==='branch'&&body.action==='track')||
+          (body.request_id && (['preview','push','commit-push'].includes(op)||(op==='review'&&body.push===true))))
         job=jobs.start(body,res);
       if (op === 'remove') {
         db.prepare('DELETE FROM panel_git_repos WHERE group_id=? AND id=?').run(id,bound.id);
@@ -651,6 +667,7 @@ export function registerGitPanel({ db, route, requireGroup, stateDir }) {
         return patch(repo,files.find(f => f.path === body.path),'history',body.oid);
       }
       if (state.index !== body.index) stale();
+      if (syncOps.includes(op)) return await sync(op,repo,state,body,check,job);
       if (op === 'diff') {
         if (!['working','staged'].includes(body.side)) fail(400, '未知的差异类型。');
         return patch(repo,selection(state,body.side,[body.file])[0],body.side);

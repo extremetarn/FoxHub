@@ -6,7 +6,7 @@ import {spawn} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
 import {DatabaseSync} from 'node:sqlite';
 import assert from 'node:assert/strict';
-export async function fixture(){
+export async function fixture({isolateGit=false}={}){
  const src=resolve(import.meta.dirname,'..'),dir=mkdtempSync(join(tmpdir(),'foxhub-test-'));
  for(const name of readdirSync(src).filter(n=>n.endsWith('.mjs')))copyFileSync(join(src,name),join(dir,name));
  copyFileSync(join(src,'LICENSE'),join(dir,'LICENSE'));
@@ -15,7 +15,8 @@ export async function fixture(){
  export async function hubWake({batch_id}){return {delivery:{state:'completed',id:batch_id}}}
  export async function hubLookup(){return null}`);
  writeFileSync(join(dir,'codex-catalog.mjs'),`export const listProjects=()=>({projects:[]}),listSessions=()=>({sessions:[]})`);
- const child=spawn(process.execPath,[join(dir,'server.mjs')],{windowsHide:true,env:{...process.env,FOXHUB_STATE:dir,FOXHUB_PORT:'0'},stdio:['ignore','ignore','inherit']});
+ const isolated=isolateGit?{HOME:dir,USERPROFILE:dir,XDG_CONFIG_HOME:dir,NO_PROXY:'127.0.0.1,localhost'}:{};
+ const child=spawn(process.execPath,[join(dir,'server.mjs')],{windowsHide:true,env:{...process.env,...isolated,FOXHUB_STATE:dir,FOXHUB_PORT:'0'},stdio:['ignore','ignore','inherit']});
  const stop=()=>child.kill();
  process.once('exit',stop);
  child.once('exit',()=>{process.off('exit',stop);rmSync(dir,{recursive:true,force:true,maxRetries:5,retryDelay:150});});

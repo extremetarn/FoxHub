@@ -64,6 +64,30 @@
 #gitBranch{font:600 14px/1.5 var(--mono);max-width:42%}
 #gitTracking{color:var(--muted);margin-right:auto;white-space:pre}
 #gitRemove{padding:4px 8px;color:var(--muted);font-size:12px!important}
+#gitBranches,#gitAccount,#gitUpdate{padding:6px 10px;color:#5d44ae;background:#f2effc;flex:none}
+#gitAccount{display:block;max-width:min(180px,15vw);overflow:hidden;text-overflow:ellipsis}
+#gitBranches svg{width:16px;height:16px}
+#gitLogin{padding:4px 12px 10px;border-radius:10px;background:var(--paper);margin-top:10px}
+#gitDetails #gitLogin label{margin-top:6px}
+#gitDetails #gitLogin .gitConsent{display:flex;align-items:flex-start;gap:7px;color:#914c1b;white-space:normal}
+#gitLogin small{display:block;margin-top:6px}
+#gitSavedUsers,.gitRemoteBar{display:flex;gap:6px;align-items:center}
+#gitSavedUsers{flex-wrap:wrap}
+#gitSavedUsers button,#gitSaveMode{padding:5px 10px;background:#ede9ff;color:#5d409d;margin-top:6px}
+#gitSavedUsers button{max-width:100%;overflow-wrap:anywhere;white-space:normal}
+#gitSavedUsers button[aria-pressed=true]{background:var(--ac);color:white}
+.gitRemoteBar{margin-top:8px}
+#gitDetails .gitRemoteBar select{flex:1;min-width:0;padding:7px 9px}
+.gitRemoteBar button{padding:8px 10px;color:#5d44ae}
+#gitDetails .gitSuccess{color:#16724a}
+#gitDetails .danger{color:#a84941}
+#gitBranchFind{margin:12px 0 6px}
+#gitBranchRows{overflow:auto;max-height:44dvh;overscroll-behavior:contain}
+#gitBranchRows h4{color:var(--muted);font-size:12px;border-bottom:1px solid var(--edge);padding:9px}
+#gitPrompt .gitBranchRow{display:flex;justify-content:space-between;text-align:left;width:100%;white-space:normal;overflow-wrap:anywhere;gap:12px;padding:9px}
+.gitBranchRow small{display:block}
+.gitBranchRow b{font-size:12px;font-weight:600;flex:none;color:#6445c7}
+.gitBranchRow.isCurrent:disabled{opacity:1;background:var(--paper);font-weight:600}
 #gitPush{padding:6px 13px;font-weight:600;background:#ebe6ff}
 #gitPush:enabled:hover,#gitCommitPush:enabled:hover{background:#dfd8ff}
 #gitPush:disabled,#gitCommitPush:disabled{background:#f1f1f6;color:var(--muted);opacity:.75}
@@ -179,6 +203,12 @@
  #gitClone{padding:6px;font-size:12px!important}
  #gitTransfer{padding:6px 9px;gap:6px;font-size:12px}
  .gitInfo{padding:6px 9px;gap:4px}
+ .gitInfo{flex-wrap:wrap}
+ #gitTracking{flex:1;min-width:80px}
+ #gitBranch{max-width:28%}
+ #gitAccount{max-width:24vw}
+ #gitBranches,#gitAccount,#gitUpdate,#gitRemove{padding:5px 7px;font-size:12px!important}
+ #gitBranches svg{display:none}
  #gitGroup{flex:1}
  .gitLayout{grid-template-columns:minmax(0,1fr)}
  .gitRail{border:0}
@@ -195,5 +225,14 @@
 }
 @media(max-width:490px){#openGit{padding:5px}#gitPanel #gitNav{display:none}#gitPanel #gitAdd{font-size:12px;padding:6px}.desktop #openGit{padding:5px}}
 @media(max-width:400px){#gitGroup,#gitStats,.gitTop>i{display:none}#gitBranch{max-width:32%}.gitTop h2{margin-right:auto}#gitAdd svg{display:none}}
+@media(max-width:630px){
+ .gitInfo::before{content:"";flex-basis:100%;order:1}
+ #gitRemove,#gitAccount,#gitUpdate,#gitPush{order:2}
+ #gitBranch{max-width:40%}
+ #gitTracking{flex:1}
+ #gitRemove{margin-right:auto}
+ #gitAccount{max-width:31vw}
+ .gitRemoteBar button{padding:7px 8px}
+}
 @media(max-height:650px){#gitWrite{padding:5px 9px;gap:4px}#gitMessage{height:48px}.gitActions button{padding:6px 2px}.gitTabs,.gitTools{height:37px}.gitTop,.gitInfo{padding-top:3px;padding-bottom:3px}}
 @media(max-height:490px){.gitRail{overflow:auto}#gitList{min-height:110px}#gitMessage{height:42px}#gitKinds{padding:4px 8px}}

@@ -21,6 +21,8 @@ FoxHub · Windows x64
    桌面窗口会自动配对。浏览器需要选择数据目录里的 git-panel.key，请勿分享它。
    点「浏览」选择本地仓库或克隆保存位置。克隆成功后自动关联本群。
    HTTPS 推荐使用 Git Credential Manager。按浏览器或系统窗口提示登录，勿在地址中写令牌。
+   点「账号」切换用户名。HTTP 登录会明文传输凭据，请仅为可信内网站点开启。
+   点「分支」获取、拉取和切换分支。点「更新」选择合并或变基，预览后确认。
    默认在确认时自动暂存勾选的文件。关闭自动暂存后提交全部已暂存文件。
    未跟踪文件右侧的 ⋯ 可添加共享或本机忽略规则。推送前请核对目标和待推提交。
 
@@ -50,6 +52,8 @@ English
    Keep this file private. Use 浏览 (browse) to select a local repository or a parent
    folder for 克隆仓库 (clone). A successful clone links the repository to this group.
    For HTTPS, use Git Credential Manager and follow browser or system prompts.
+   Click 账号 to switch accounts. Only enable cleartext HTTP sign-in on a trusted network.
+   Use 分支 to fetch or switch branches. Use 更新 to preview a merge or rebase.
    Keep tokens out of URLs. Auto-stage commits checked files on confirmation. Manual mode
    commits the whole index. Use ⋯ on untracked files to add shared or local ignore rules.
    Check the push target and outgoing commits.

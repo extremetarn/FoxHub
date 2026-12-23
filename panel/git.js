@@ -59,6 +59,11 @@
    button('gitClone',!busy&&paired);
    button('gitRemove',!busy&&repo);button('gitRepos',!busy);
    const push=state?.push, files=state?commitFiles():[], n=files.length;
+   button('gitBranches',live);
+   button('gitAccount',live&&!!push?.origin);
+   button('gitUpdate',writable&&!!state.head&&!!push?.remote);
+   $('gitAccount').title=push?.origin?'切换 '+push.origin+' 的登录账号':'HTTP 或 HTTPS 远端可选择登录账号';
+   $('gitUpdate').title=push?.remote?'获取并预览 '+push.name+' 的更新':'请先关联远端和跟踪分支';
    const reason=state?.blocked||(!n?(autoStage?'请勾选要提交的文件':'请先暂存要提交的文件'):state.staged.some(f=>f.blocked)?'暂存区含特殊路径，请在本机检查':'');
    const remote=push?.reason||(!push?'请刷新仓库状态':'');
    const pushReason=remote||(!state?.head?'请先创建一次提交':!push.publish&&!push.ahead?'已同步，没有待推送的提交':'');
@@ -83,8 +88,9 @@
    button('gitLocal',live);button('gitHistory',live);
  }
  async function call(op,data={},key){
-   if(['clone','preview','push','commit-push'].includes(op)||(op==='review'&&data.push))
+   if(['clone','preview','push','commit-push','fetch','update-preview'].includes(op)||(op==='review'&&data.push)||(op==='branch'&&data.action==='track'))
      return remoteCall(op,data);
+   if(op==='update')return post(op,data,key,180000);
    return post(op,data,key);
  }
  async function post(op,data,key,timeout=90000){
@@ -105,6 +111,7 @@
    return out;
  }
  async function remoteCall(op,data){
+   if(['review','preview','push','commit-push','update-preview'].includes(op))data={...data,account:accountFor(state?.push)};
    const request_id=crypto.randomUUID(),bar=$('gitTransfer'),stop=$('gitStop'),phase=$('gitPhase');
    const started=Date.now();
    let running=true,polling=false,stopping=false;
@@ -214,6 +221,7 @@
    $('gitBranch').title=(branch||'分离 HEAD')+' · '+(head||'尚无提交');
    const track=$('gitTracking');
    const push=state.push;
+   showAccount();
    const target=push?.name||upstream;
    track.textContent=push?.reason||(!head?'尚无提交':!push?'请刷新仓库状态':
      '→ '+target+'  '+(push.publish?'本地无跟踪记录':push.ahead||push.behind?'↑'+push.ahead+'  ↓'+push.behind:'已同步'));
@@ -226,6 +234,190 @@
    if(tab==='history')await showLog();
    else renderLocal(before);
  }
+ // Save user names and choices locally. Passwords never pass through the panel.
+ const accountKey=(id,remote,origin)=>'foxhub-login-'+JSON.stringify([id,remote,origin]);
+ const namesKey=origin=>'foxhub-users-'+origin;
+ function accountFor(remote){
+   if(!remote?.origin)return;
+   const {origin}=remote,stored=loadDraft(accountKey(repo.id,remote.remote,origin));
+   return {origin,username:stored?.username||'',allow_http:stored?.allow_http===true};
+ }
+ function rememberAccount(id,remote,choice){
+   const {origin,username,allow_http}=choice;
+   saveDraft(accountKey(id,remote,origin),{username,allow_http});
+   const names=loadDraft(namesKey(origin))||[];
+   if(username&&!names.includes(username))saveDraft(namesKey(origin),[username,...names]);
+ }
+ function showAccount(){
+   const account=accountFor(state.push);
+   $('gitAccount').textContent=account?.username||'账号';
+ }
+ function accountSummary(remote){
+   const account=accountFor(remote);
+   if(!account)return '';
+   const plain=account.origin.startsWith('http:');
+   return '<p>登录账号 · '+esc(plain&&!account.allow_http?'匿名':account.username||'系统默认')+
+     (plain&&account.allow_http?' <span class="danger">HTTP 明文传输</span>':'')+'</p>';
+ }
+ function loginFields(origin,selected){
+   const box=$('gitLogin');
+   box.dataset.origin=origin;box.replaceChildren();box.hidden=!origin;
+   if(!origin)return;
+   const http=origin.startsWith('http:'),saved=selected?.origin===origin?selected:null;
+   const names=new Set(loadDraft(namesKey(origin))||[]);
+   box.innerHTML=(http?'<label class="gitConsent"><input type="checkbox" id="gitHttp">允许 '+esc(origin)+' 登录。HTTP 会明文传输凭据，仅用于可信内网。</label>':'')+
+     '<div id="gitUserFields"><label for="gitUsername">登录账号 · '+esc(origin)+'</label>'+
+     '<input id="gitUsername" autocomplete="off" spellcheck="false" maxlength="128" placeholder="输入用户名，留空使用系统默认">'+
+     '<div id="gitSavedUsers"></div><small>这里只填用户名。密码或令牌请在系统凭据窗口输入。</small></div>';
+   const input=$('gitUsername');
+   input.value=saved?.username||'';
+   const draw=()=>{
+     const value=input.value.trim();
+     input.setCustomValidity(value&&(!/^[\p{L}\p{N}_][\p{L}\p{M}\p{N}._+@\\-]*$/u.test(value)||/^(?:gh[pousr]_|github_pat_|glpat-)/i.test(value))?'这里只能填写用户名，请勿粘贴密码或令牌。':'');
+     const users=$('gitSavedUsers');users.replaceChildren();
+     for(const name of names){
+       const b=document.createElement('button');
+       b.type='button';b.textContent=name;
+       b.setAttribute('aria-pressed',String(input.value===name));
+       b.onclick=()=>{input.value=name;draw();};
+       users.append(b);
+     }
+     if(names.has(input.value)){
+       const remove=document.createElement('button');
+       remove.type='button';remove.textContent='移除这条记录';remove.title='仅从账号列表移除，保留系统凭据';
+       remove.onclick=()=>{names.delete(input.value);input.value='';saveDraft(namesKey(origin),[...names]);draw();};
+       users.append(remove);
+     }
+   };
+   input.oninput=draw;draw();
+   if(http){
+     const allow=$('gitHttp');allow.checked=saved?.allow_http===true;
+     allow.onchange=()=>{$('gitUserFields').hidden=input.disabled=!allow.checked;};
+     allow.onchange();
+   }
+ }
+ function readLogin(){
+   const origin=$('gitLogin').dataset.origin;
+   if(!origin)return;
+   const allow_http=$('gitHttp')?.checked===true;
+   return {origin,allow_http,username:$('gitUsername').disabled?'':$('gitUsername').value.trim()};
+ }
+ async function editAccount(remote){
+   if(!remote?.origin)return;
+   const html='<p>'+esc(repo.root)+' · '+esc(remote.remote)+'</p><div id="gitLogin"></div>'+
+     '<p>此选择只影响这个仓库在本面板中的网络操作，不改变提交作者。使用不同账号时，首次连接可能需要重新授权。</p>';
+   if(!await ask('仓库登录账号',html,'保存账号',()=>loginFields(remote.origin,accountFor(remote))))return;
+   const choice=readLogin();
+   rememberAccount(repo.id,remote.remote,choice);showAccount();
+   return '已保存此仓库的账号选择。';
+ }
+ $('gitAccount').onclick=()=>perform('',()=>editAccount(state.push));
+ const hasChanges=()=>state.working.length||state.staged.length;
+ async function afterChange(op,data){
+   try{return await call(op,data);}
+   finally{await refresh();}
+ }
+ async function branchDesk(){
+   let remote='',message='';
+   for(;;){
+     const {local,tracking,remotes}=await call('branches');
+     if(!remotes.includes(remote))remote=remotes.includes(state.push?.remote)?state.push.remote:remotes[0];
+     const info=remote?await call('remote',{remote}):null;
+     const choices=remotes.map((r,i)=>'<option value="'+i+'"'+(remote===r?' selected':'')+'>'+esc(r)+'</option>').join('');
+     const rows=tracking.filter(r=>r.remote===remote);
+     const names=new Set(local.map(r=>r.name));
+     const disabled=hasChanges()||(state.blocked&&!state.detached)||!state.head;
+     const html=(message?'<p class="gitSuccess">'+esc(message)+'</p>':'')+
+       (info?'<div class="gitRemoteBar"><select id="gitRemote" aria-label="远端">'+choices+'</select>'+
+       (info.origin?'<button type="button" class="soft" id="gitRemoteAccount">账号</button>':'')+
+       '<button type="button" id="gitFetch" class="soft">获取远端分支</button></div>'+accountSummary(info):'')+
+       (disabled?'<p>'+esc(state.blocked||(hasChanges()?'工作区还有改动。可以获取分支，切换前请先保存改动。':'当前分支尚无提交。'))+'</p>':'')+
+       '<input id="gitBranchFind" type="search" autocomplete="off" placeholder="筛选本地和远端分支" aria-label="筛选分支">'+
+       '<div id="gitBranchRows"></div>';
+     let next;
+     const choose=value=>{next=value;prompt.close();};
+     const create=await ask('分支管理',html,'新建分支',()=>{
+       button('gitOK',!disabled);
+       if(info){
+         $('gitRemote').onchange=e=>choose({remote:remotes[e.target.value]});
+         $('gitFetch').onclick=()=>choose({action:'fetch'});
+         if(info.origin)$('gitRemoteAccount').onclick=()=>choose({action:'account'});
+       }
+       const find=$('gitBranchFind'),box=$('gitBranchRows');
+       const render=()=>{
+         const needle=find.value.trim().toLowerCase();
+         box.replaceChildren();
+         for(const [label,items,action] of [['本地',local,'switch'],['远端 · '+remote,rows,'track']]){
+           if(action==='track'&&!info)continue;
+           const matches=items.filter(b=>b.name.toLowerCase().includes(needle));
+           const heading=document.createElement('h4');
+           heading.textContent=label+'  ·  '+matches.length;box.append(heading);
+           if(!matches.length){const note=document.createElement('small');note.textContent=needle?'没有匹配的分支':action==='track'?'点击「获取远端分支」更新列表':'暂无本地分支';box.append(note);}
+           for(const row of matches){
+             const existing=action==='track'&&names.has(row.name),current=action==='switch'&&row.name===state.branch;
+             const b=document.createElement('button');b.type='button';b.className='gitBranchRow';
+             b.disabled=!!(disabled||existing||current);
+             if(current)b.classList.add('isCurrent');
+             b.innerHTML='<span>'+esc(shownPath(row.name))+'<small>'+short(row.head)+(row.upstream?' → '+esc(shownPath(row.upstream)):'')+'</small></span>'+
+               '<b>'+(current?'当前':existing?'本地已有':action==='switch'?'切换':'拉取并切换')+'</b>';
+             b.onclick=()=>choose({action,name:row.name,head:row.head});box.append(b);
+           }
+         }
+       };
+       find.oninput=render;render();
+     });
+     if(create){
+       if(!await ask('新建并切换分支',context()+'<label for="gitNewBranch">分支名称</label><input id="gitNewBranch" maxlength="255" required autocomplete="off" placeholder="feature/example">','新建并切换',()=>$('gitNewBranch').focus()))continue;
+       next={action:'create',name:$('gitNewBranch').value.trim()};
+     }
+     if(!next)return message;
+     if(next.remote){remote=next.remote;message='';continue;}
+     if(next.action==='account'){message=await editAccount(info)||'';continue;}
+     const connection=info?{remote,identity:info.identity,account:accountFor(info)}:{};
+     if(next.action==='fetch'){
+       await afterChange('fetch',connection);
+       message='已获取 '+remote+' 的分支，工作文件未改动。';continue;
+     }
+     if(next.action==='track'&&!await ask('拉取并切换分支',context()+
+       '<p>从 '+esc(remote+'/'+shownPath(next.name))+' 获取最新提交，新建同名本地分支并跟踪远端。</p>'+accountSummary(info),'拉取并切换'))continue;
+     notice('正在切换分支…');
+     const result=await afterChange('branch',{...next,...(next.action==='track'?connection:{})});
+     return '已切换到 '+shownPath(result.branch)+' · '+short(result.head);
+   }
+ }
+ $('gitBranches').onclick=()=>perform('正在读取分支…',branchDesk);
+ $('gitUpdate').onclick=()=>perform('',async()=>{
+   const key='foxhub-update-'+repo.id;
+   const mode=loadDraft(key)==='rebase'?'rebase':'merge';
+   const choice=(value,title,help)=>'<label class="gitIgnoreChoice"><input type="radio" name="update" value="'+value+'"'+
+      (mode===value?' checked':'')+'>'+title+'<small>'+help+'</small></label>';
+   const html=context()+'<p>从 <b>'+esc(state.push.name)+'</b> 更新当前分支</p>'+accountSummary(state.push)+
+     choice('merge','合并 · Merge','出现分叉时保留两边的提交，生成合并提交。')+
+     choice('rebase','变基 · Rebase','把本地提交重放到远端最新提交之后，会改变本地提交编号。')+
+     '<p>可以快进时直接快进。此选择按仓库保存在本机。预览仅获取远端提交，确认后才更新工作文件。</p>'+
+     (hasChanges()?'<p class="danger">请先提交或保存工作区改动，再更新。</p>':'')+
+     '<button type="button" id="gitSaveMode">仅保存设置</button>';
+   let saveOnly=false;
+   const proceed=await ask('更新仓库',html,'获取并预览',()=>{
+     button('gitOK',!hasChanges());
+     $('gitSaveMode').onclick=()=>{saveOnly=true;prompt.close();};
+   });
+   if(!saveOnly&&!proceed)return;
+   const selected=prompt.querySelector('input[name="update"]:checked').value;
+   saveDraft(key,selected);
+   if(saveOnly)return '已保存更新方式 · '+(selected==='merge'?'合并':'变基');
+   const plan=await afterChange('update-preview',{mode:selected});
+   if(!plan.behind)return plan.ahead?'没有新提交，本地领先 '+plan.ahead+' 个提交。':'当前分支已是最新。';
+   const label=!plan.ahead?'快进':selected==='merge'?'合并':'变基';
+   const details=context()+'<p>从 '+esc(plan.name)+' 更新到 '+short(plan.head)+'，本地领先 '+plan.ahead+' 个提交，落后 '+plan.behind+' 个提交。</p>'+
+     (plan.ahead?'<p class="danger">'+(selected==='rebase'?'将重写本地分叉提交的编号，请勿对已共享的提交执行变基。':'将创建本地合并提交。')+'发生冲突时会暂停，请在本机处理。</p>':'')+
+     '<ul class="gitReview">'+plan.commits.map(c=>'<li>'+summary(c)+'</li>').join('')+'</ul>'+
+     (plan.behind>plan.commits.length?'<small>仅列出最近 '+plan.commits.length+' 条</small>':'');
+   if(!await ask('确认'+label+'更新',details,'确认'+label))return '已获取远端提交，未修改工作区。';
+   notice('正在执行'+label+'…');
+   const result=await afterChange('update',{mode:selected,token:plan.token});
+   return '已'+label+'更新 '+state.branch+' · '+short(result.head);
+ });
  const picker=$('gitPicker');
  const workspaces=()=>[...new Set(Object.entries(group).filter(([k,v])=>k.endsWith('_workspace')&&typeof v==='string'&&v).map(([,v])=>v))];
  function pathField(id,placeholder,title){
@@ -343,7 +535,7 @@
  const cloneName=url=>url.replace(/[\\/]+$/,'').split(/[\\/:]/).at(-1).replace(/\.git$/i,'');
  function cloneHint(value){
    if (/^(?:git@|ssh:\/\/)/i.test(value)) return 'SSH 使用本机密钥。请先核对主机指纹并解锁私钥，也可改用 HTTPS。';
-   if (/^http:\/\//i.test(value)) return 'HTTP 仅用于无需认证的仓库。登录请改用 HTTPS。';
+   if (/^http:\/\//i.test(value)) return 'HTTP 默认匿名访问。可信内网站点可在下方允许登录。';
    if (/^https:\/\//i.test(value)){
      let host;
      try{host=new URL(value).hostname;}catch{return '请填写完整的 HTTPS 克隆地址。';}
@@ -361,7 +553,7 @@
    const last=pendingClone?.id===id?pendingClone:null;
    const html='<div class="gitCloneFields"><label for="gitSource">仓库地址或 git clone 命令</label>'+
      pathField('gitSource','https://github.com/owner/repo.git','选择本地源仓库')+
-     '<p id="gitAuthHint" role="status"></p><label for="gitParent">保存到</label>'+
+     '<p id="gitAuthHint" role="status"></p><div id="gitLogin"></div><label for="gitParent">保存到</label>'+
      pathField('gitParent','选择保存位置或粘贴目录路径','选择保存位置')+
      '<label for="gitFolder">新建文件夹</label><input id="gitFolder" required maxlength="180" placeholder="自动采用仓库名">'+
      '<p id="gitClonePath"></p><p>克隆完成后自动关联本群。已有目录不会被覆盖。</p></div>';
@@ -380,6 +572,9 @@
        $('gitAuthHint').textContent=!parsed?'仅支持 git clone 地址，可在地址前加 -b 分支名。保存位置请在下方选择。':
          secret?'请移除地址中的账号、密码、令牌和查询参数。':
          (parsed.branch?'分支或标签「'+shownPath(parsed.branch)+'」。':'')+cloneHint(url);
+       let origin='';
+       if(!secret&&/^https?:\/\//i.test(url))try{origin=new URL(url).origin;}catch{}
+       if($('gitLogin').dataset.origin!==origin)loginFields(origin,last?.account);
        const name=folder.value.trim();
        $('gitClonePath').textContent=dir&&name?dir.replace(/[\\/]+$/,'')+(dir.includes('\\')?'\\':'/')+name:'';
        button('gitOK',!!url&&!!dir&&!!name&&!secret&&!/[\\/:*?"<>|]/.test(name));
@@ -392,9 +587,11 @@
    const source=$('gitSource').value.trim(),parent=$('gitParent').value.trim().replace(/^"(.*)"$/,'$1'),name=$('gitFolder').value.trim();
    const parsed=cloneInput(source);
    if(!parsed)return;
-   pendingClone={id,source,parent,name};
+   const account=readLogin();
+   pendingClone={id,source,parent,name,account};
    await perform('正在准备克隆…',async()=>{
-     const {repo:added}=await call('clone',{...parsed,parent,name});
+     const {repo:added}=await call('clone',{...parsed,parent,name,account});
+     if(account)rememberAccount(added.id,'origin',account);
      pendingClone=null;saveDraft('foxhub-clone-parent-'+id,parent);
      repos=(await call('list')).repos;await loadRepo(added.id);
      return '已克隆并关联 '+name+'。';
@@ -634,7 +831,7 @@
  }
  const destinationOf=plan=>plan.remote+'/'+plan.target.slice('refs/heads/'.length);
  function pushDetails(plan,withCommit){
-   return '<p><b>'+esc(plan.branch)+' → '+esc(destinationOf(plan))+'</b></p><p>'+esc(plan.destination)+'</p>'+
+   return '<p><b>'+esc(plan.branch)+' → '+esc(destinationOf(plan))+'</b></p><p>'+esc(plan.destination)+'</p>'+accountSummary(state.push)+
      '<p>'+(short(plan.base)||'新建远端分支')+' → '+(withCommit?'本次新提交':short(plan.head))+
      (withCommit&&plan.count?' · 同时推送以下 '+plan.count+' 个已有提交':'')+
      (plan.count>plan.commits.length?' · 仅列出最近 '+plan.commits.length+' 条':'')+'</p>'+

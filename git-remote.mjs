@@ -2,6 +2,7 @@
 // Only explicit requests from the paired panel are interactive. Git handles
 // credentials. Never relay a credential, authentication URL or raw stderr.
 import { execFile, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { isAbsolute, join } from 'node:path';
 
 const fail = (status,message)=>{throw Object.assign(Error(message),{status});};
@@ -15,12 +16,16 @@ const providers = new Map([
 
 export function remoteProfile(source) {
   if (isAbsolute(source)) return {protocol:'file',name:'本地仓库'};
-  let host,protocol,matchUrl;
+  let host,protocol,matchUrl,origin,embedded;
   try {
     const url=new URL(source);
     host=url.hostname;
     protocol=url.protocol.slice(0,-1);
-    if (protocol==='https') matchUrl=url.origin+url.pathname;
+    if (protocol==='https'||protocol==='http') {
+      origin=url.origin;
+      matchUrl=origin+url.pathname;
+      embedded=!!(url.username||url.password||url.search||url.hash);
+    }
   } catch {
     const scp=/^(?:[^@/:]+@)?([^/:]+):/.exec(source);
     if (scp) { host=scp[1].toLowerCase();protocol='ssh'; }
@@ -29,7 +34,7 @@ export function remoteProfile(source) {
   const [name,key,mode]=providers.get(host) ||
     (/^[a-z0-9-]+\.visualstudio\.com$/.test(host)?providers.get('dev.azure.com'):
       /(^|\.)coding\.net$/.test(host)?['腾讯 CODING']:['Git 服务']);
-  return {protocol,name,key,mode,matchUrl};
+  return {protocol,name,key,mode,matchUrl,origin,embedded};
 }
 
 export function cloneSource(value) {
@@ -56,10 +61,26 @@ export function cloneSource(value) {
   return url.href;
 }
 
-export function remoteEnvironment(env,profile,interactive) {
+// Never send an account choice or HTTP permission to a different origin.
+// Only a user name is accepted. The credential helper owns all secrets.
+export function remoteLogin(profile,choice) {
+  if (choice==null) return null;
+  if (!profile.origin||choice.origin!==profile.origin) fail(409,'远端站点已变化，请刷新并重新选择账号。');
+  const username=choice.username??'';
+  if (typeof username!=='string'||username.length>128||username&&!/^[\p{L}\p{N}_][\p{L}\p{M}\p{N}._+@\\-]*$/u.test(username))
+    fail(400,'请填写有效的 Git 用户名，不要填写密码或令牌。');
+  const http=profile.protocol==='http'&&choice.allow_http===true;
+  if (profile.protocol==='http'&&username&&!http) fail(400,'请先确认允许此站点使用 HTTP 登录。');
+  if ((username||http)&&profile.embedded) fail(409,'请先移除远端地址内的账号、凭据或查询参数，再选择登录账号。');
+  return username||http?{username,http}:null;
+}
+
+export function remoteEnvironment(env,profile,interactive,login=null) {
   const {protocol,name,key,mode}=profile;
   if (protocol==='ssh') env.GIT_SSH_COMMAND='ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15';
-  if (protocol!=='https') return;
+  if (protocol!=='https'&&protocol!=='http') return;
+  env.GCM_ALLOW_UNSAFE_REMOTES=login?.http&&interactive?'true':'false';
+  if (protocol==='http'&&!login?.http) return;
   // GCM may otherwise probe an unknown host and persist its guess in
   // ~/.gitconfig. Respect a configured provider for self-hosted instances.
   env.GCM_AUTODETECT_TIMEOUT='0';
@@ -67,11 +88,15 @@ export function remoteEnvironment(env,profile,interactive) {
   if (!interactive) return;
   env.GCM_INTERACTIVE='auto';
   env.GCM_GUI_PROMPT='true';
+  if (login?.username) {
+    // Also isolate helpers that store only one token per service in GCM.
+    env.GCM_NAMESPACE='foxhub-'+createHash('sha256').update(JSON.stringify([profile.origin,login.username])).digest('hex').slice(0,24);
+  }
   if (key) env[key]=mode;
   if (name==='Azure DevOps') env.GCM_AZREPOS_CREDENTIALTYPE='oauth';
 }
 
-export function networkProblem(err,profile,phase) {
+export function networkProblem(err,profile,phase,login) {
   const {name,protocol,key}=profile;
   if (/unable to update url base from redirection/i.test(err))
     return '地址跳转到了其他页面。请从平台的「克隆」按钮复制仓库地址，并检查是否需要单点登录。';
@@ -91,6 +116,8 @@ export function networkProblem(err,profile,phase) {
     return name+' 登录已取消，可以重新发起。';
   if (/permission denied \(publickey|could not read from remote repository/i.test(err)&&protocol==='ssh')
     return name+' 的 SSH 认证未通过，请检查本机 ssh-agent、公钥和仓库权限，或使用 HTTPS 克隆。';
+  if (/couldn't find remote ref/i.test(err)&&phase==='fetch')
+    return '远端没有这个分支，请获取远端分支后重新选择。新分支可先发布。';
   if (/remote branch .* not found in upstream|couldn't find remote ref/i.test(err))
     return '找不到指定分支或标签。请核对名称和大小写，或移除分支参数以克隆默认分支。';
   if (/returned error: 403|forbidden|access denied to|write access to repository|not allowed to push/i.test(err))
@@ -99,11 +126,11 @@ export function networkProblem(err,profile,phase) {
     return '找不到仓库。请检查地址、登录状态和当前账号对私有仓库的访问权限。';
   if (/requires a desktop session|cannot show prompt|cannot prompt because terminal prompts have been disabled/i.test(err))
     return name+' 无法显示登录窗口。请在桌面会话中运行 FoxHub，并检查系统凭据窗口设置。';
-  if (protocol==='https'&&/authentication failed|HTTP Basic: Access denied/i.test(err))
+  if ((protocol==='https'||login?.http)&&/authentication failed|HTTP Basic: Access denied/i.test(err))
     return name+' 未接受当前凭据。请重新登录，或检查'+(name==='阿里云 Codeup'?'克隆账号、HTTPS 密码':'用户名、令牌有效期')+'和仓库权限。';
   if (/authentication failed|terminal prompts disabled|could not read (?:username|password)|cannot prompt|returned error: 401|interaction.*disabled|credential-manager.*not a git command/i.test(err)) {
-    if (protocol==='http') return 'HTTP 不支持安全登录，请换用 HTTPS 或 SSH 克隆地址。';
-    if (protocol==='https') return name+' 认证未完成。请检查 Git Credential Manager 安装和凭据助手配置，'+
+    if (protocol==='http'&&!login?.http) return '此 HTTP 仓库需要认证，请在账号设置中允许该站点登录，或换用 HTTPS。';
+    if (protocol==='https'||login?.http) return name+' 认证未完成。请检查 Git Credential Manager 安装和凭据助手配置，'+
       (key?'重试后在系统浏览器中授权。':name==='阿里云 Codeup'?'重试后在系统凭据窗口使用克隆账号和 HTTPS 密码。':'重试后在系统凭据窗口使用用户名和个人访问令牌。');
   }
   if (/no space left|disk full|unable to create file|unable to checkout|checkout failed|could not create work tree/i.test(err))
@@ -120,7 +147,7 @@ export function networkJobs() {
     if (tasks.has(key)) fail(409,'该操作已在进行。');
     const controller=new AbortController();
     const job={
-      signal:controller.signal,info:{text:'正在准备…',cancel:true},
+      signal:controller.signal,info:{text:'正在准备…',cancel:true},account:body.account,
       check(){if (controller.signal.aborted) fail(409,'操作已取消。');},
       stop(){if(job.info.cancel)controller.abort();},
       close(){res.off('close',job.stop);tasks.delete(key);}
@@ -146,10 +173,10 @@ const percentages=new Map([['Counting objects','统计对象'],['Compressing obj
 export async function transfer(args,options,profile,job,phase) {
   job?.check();
   const cloning=phase==='clone', pushing=phase==='push';
-  const login=profile.protocol==='https'&&!!job;
+  const login=profile.protocol==='https'&&!!job||profile.protocol==='http'&&job?.account?.allow_http===true;
   const wait=login?(profile.key?'需要授权时请在浏览器或系统窗口中登录':'需要认证时请查看系统凭据窗口'):
     profile.protocol==='ssh'?'使用本机 SSH 密钥':'';
-  const label=cloning?'正在克隆':pushing?'正在推送':'正在核对远端';
+  const label=cloning?'正在克隆':pushing?'正在推送':phase==='fetch'?'正在获取分支':'正在核对远端';
   if (job) job.info={text:label+' · '+profile.name+(wait?' · '+wait:''),cancel:true,pushing};
   const child=spawn('git',args,{...options,detached:process.platform!=='win32',stdio:['ignore','pipe','pipe']});
   const chunks=[];
