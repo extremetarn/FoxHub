@@ -7,6 +7,8 @@ const paths={
  branch:'M6 3v12m0 6a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm12-12a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm0 0c0 6-6 9-9 9',
  refresh:'M20 11a8 8 0 1 0-2 6M20 4v7h-7',upload:'M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5',
  archive:'M3 4h18v5H3zM5 9v11h14V9M10 13h4',
+ back:'M20 12H4m7-7-7 7 7 7',
+ trash:'M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7',
  download:'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
  plus:'M5 12h14M12 5v14',x:'M6 6l12 12M18 6L6 18',menu:'M3 6h18M3 12h18M3 18h18',
  search:'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6',
@@ -22,7 +24,7 @@ for(const el of document.querySelectorAll('[data-icon]')){el.innerHTML=icon(el.d
 async function api(path,data) {
  const res=await fetch(path,{...(data?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data)}:{}),signal:AbortSignal.timeout(12000)});
  const out=await res.json();
- if(!res.ok)throw Object.assign(Error(panelStatus(out.error)||tr('操作失败')),{code:out.code,reason:out.error});
+ if(!res.ok)throw Object.assign(Error(panelStatus(out.error)||tr('操作失败')),{code:out.code,reason:out.error,httpStatus:res.status});
  return out;
 }
 let cards=[],groups=[],selectedGroupId,appearance,connector,extension,view,wizardMode,rebindSide;
@@ -281,10 +283,9 @@ function receipts(m){
    return `<span class="receipt ${bad?'bad':ack?'ok':''}" title="${esc(details)}">${ack?icon('check'):''}${nameOf(d.role)} ${ack?tr('已读')+(bad&&!stopped?' · '+esc(state):''):esc(state)}</span>`;
  }).join('');
 }
-function routeLabel(m){
+function routeLabel(m,g=current()){
  const targets=[...new Set((m.deliveries||[]).map(d=>d.role))];
  if(!targets.length && m.target_role)targets.push(m.target_role);
- const g=current();
  if(!targets.length && m.sender!=='owner' && g?.created_at && m.created_at>=g.created_at)targets.push('owner');
  const label=targets.length?formatList(targets.map(id=>displayName(card(id)))):tr('未记录收件人');
  return `<span class="route"><b>${nameOf(m.sender)}</b><span class="arrow" aria-hidden="true">→</span><span class="to" aria-label="${tr('发给')} ${esc(label)}">${esc(label)}</span></span>`;
@@ -302,14 +303,16 @@ function attachmentMarkup(m){
  }).join('');
 }
 const lightbox=$('lightbox');
-$('messages').addEventListener('error',e=>{
- const btn=e.target.closest('.thumb');
- if(btn)btn.hidden=true;
-},true);
-$('messages').addEventListener('click',e=>{
- const btn=e.target.closest('[data-preview]');
- if(btn)showPhoto(btn.querySelector('img'),btn.nextElementSibling.href);
-});
+for(const box of [$('messages'),$('archiveMessages')]){
+ box.addEventListener('error',e=>{
+   const btn=e.target.closest('.thumb');
+   if(btn)btn.hidden=true;
+ },true);
+ box.addEventListener('click',e=>{
+   const btn=e.target.closest('[data-preview]');
+   if(btn)showPhoto(btn.querySelector('img'),btn.nextElementSibling.href);
+ });
+}
 function showPhoto(img,download){
  $('largePhoto').alt=$('photoName').textContent=img.alt;
  $('largePhoto').src=img.src;
@@ -323,11 +326,11 @@ $('closePhoto').onclick=()=>lightbox.close();
 lightbox.onclick=e=>{if(e.target===lightbox)lightbox.close();};
 lightbox.onclose=()=>{$('largePhoto').removeAttribute('src');$('photoDownload').removeAttribute('href');};
 
-function messageNode(m,animate){
+function messageNode(m,animate,group){
  const div=document.createElement('article');div.className='msg'+(m.sender==='owner'?' mine':'')+(animate?' arrive':'');
- div.id='seq'+m.seq;
+ div.id=(group?.archived?'archiveSeq':'seq')+m.seq;
  const files=attachmentMarkup(m);
- div.innerHTML=`${avatar(m.sender)}<div class="stack"><div class="who">${routeLabel(m)}<time title="${tr('消息 #')}${m.seq}">${stamp(m.created_at)}</time></div><div class="bubble">${esc(m.body)}${files}</div><div class="readers">${receipts(m)}</div></div>`;
+ div.innerHTML=`${avatar(m.sender)}<div class="stack"><div class="who">${routeLabel(m,group)}<time title="${tr('消息 #')}${m.seq}">${stamp(m.created_at)}</time></div><div class="bubble">${esc(m.body)}${files}</div><div class="readers">${receipts(m)}</div></div>`;
  return div;
 }
 const feed=$('stream');
@@ -340,14 +343,17 @@ function blank(show,title='',note=''){
  $('blank').hidden=!show;$('blank').querySelector('h2').textContent=title;$('blank').querySelector('p').textContent=note;
  $('start').hidden=!!current();
 }
-function paint(rows,append=false,live=false){
+function messageFragment(rows,group,live=false,date=null){
  const frag=document.createDocumentFragment();
- let date=append?view.date:null;
  for(const m of rows){
    const day=new Date(m.created_at).toDateString();
    if(date!==day){const label=document.createElement('div');label.className='day';label.textContent=today(m.created_at)?tr('今天'):new Date(m.created_at).toLocaleDateString(uiLanguage.locale);frag.append(label);date=day;}
-   frag.append(messageNode(m,live));
+   frag.append(messageNode(m,live,group));
  }
+ return {frag,date};
+}
+function paint(rows,append=false,live=false){
+ const {frag,date}=messageFragment(rows,current(),live,append?view.date:null);
  view.date=date;
  if(append)$('messages').append(frag);else $('messages').replaceChildren(frag);
  blank(!view.items.length,tr('聊点什么吧'),current()?.members.length?tr('选择下方的收件人，发出第一条消息'):tr('点击右上角的成员按钮，邀请 Agent 加入'));
@@ -416,6 +422,154 @@ async function sync(older=false){
  finally{v.busy=false;if(v===view&&v.force)void sync();}
 }
 $('older').onclick=()=>sync(true);
+// Keep archive browsing independent of the live stream, recipients and drafts.
+function bindArchives(){
+ const panel=$('archivePanel'),list=$('archiveList'),search=$('archiveSearch');
+ const stream=$('archiveStream'),older=$('archiveOlder'),messages=$('archiveMessages');
+ const status=$('archiveStatus'),back=$('archiveBack'),refresh=$('archiveRefresh');
+ const confirmBox=$('archiveConfirm'),remove=$('deleteArchive'),cancel=$('deleteCancel');
+ let rows=[],selected,items=[],request=0;
+ function notice(text='',retry=null){
+   status.hidden=!text;
+   status.querySelector('span').textContent=text;
+   $('archiveRetry').hidden=!retry;
+   $('archiveRetry').onclick=retry;
+ }
+ function drawList(){
+   const q=search.value.trim().toLocaleLowerCase(uiLanguage.locale);
+   const matches=rows.filter(g=>g.name.toLocaleLowerCase(uiLanguage.locale).includes(q));
+   list.innerHTML=matches.map(g=>{
+     const name=esc(g.name),id=esc(g.group_id),date=new Date(g.last_time||g.created_at);
+     const label=esc(tr('彻底删除「{0}」',g.name));
+     return `<div class="archiveRow">
+       <button class="archiveOpen" data-open="${id}" title="${name} · ID ${id.slice(0,8)}" aria-label="${esc(tr('查看「{0}」的记录',g.name))}">
+         <span class="emblem">${(g.members.length?g.members:['owner']).slice(0,2).map(id=>avatar(id)).join('')}</span>
+         <span class="grow"><span class="line"><b dir="auto">${name}</b><time>${date.toLocaleDateString(uiLanguage.locale)}</time></span>
+         <span class="line"><span class="preview">${esc(g.preview||tr('还没有消息'))}</span><small>${tr('{0} 条消息',g.message_count)}</small></span></span>
+       </button>
+       <button class="archiveRemove danger" data-delete="${id}" title="${label}" aria-label="${label}">${icon('trash')}<span>${tr('彻底删除')}</span></button>
+     </div>`;
+   }).join('')||`<div class="archiveEmpty">${icon(q?'search':'archive')}<p>${rows.length?tr('没有匹配的群聊'):tr('暂无已归档群聊')}</p></div>`;
+ }
+ async function loadList(note=''){
+   const ticket=++request;
+   refresh.disabled=search.readOnly=true;
+   rows=[];
+   list.replaceChildren();
+   notice(tr('加载中…'));
+   try {
+     const data=await api('/panel-archives');
+     if(ticket!==request||!panel.open)return;
+     rows=data.groups;
+     $('archiveCount').textContent=rows.length;
+     drawList();notice(note);
+     search.readOnly=false;
+   }catch(e){
+     if(ticket===request)notice(e.message,()=>loadList());
+   }finally{
+     if(ticket===request)refresh.disabled=false;
+   }
+ }
+ async function loadHistory(){
+   const ticket=++request;
+   const first=!items.length,top=items[0]?.seq;
+   older.disabled=true;
+   notice(tr('加载中…'));
+   try{
+     const page=await api('/v1/groups/'+selected.group_id+'/messages?limit=60&'+(first?'latest=1':'before='+top));
+     if(ticket!==request||!panel.open)return;
+     const height=stream.scrollHeight;
+     items.unshift(...page.messages);
+     older.hidden=!page.has_more;
+     messages.replaceChildren(messageFragment(items,selected).frag);
+     if(first)stream.scrollTop=stream.scrollHeight;
+     else stream.scrollTop+=stream.scrollHeight-height;
+     notice(items.length?'':tr('还没有消息'));
+   }catch(e){
+     if(ticket!==request)return;
+     if(e.httpStatus===404){showList();void loadList();return;}
+     notice(e.message,loadHistory);
+   }finally{if(ticket===request)older.disabled=false;}
+ }
+ function page(group){
+   ++request;
+   selected=group;items=[];
+   $('archiveTitle').textContent=group?group.name:tr('已归档群聊');
+   $('archiveTitle').title=group?group.name+' · ID '+group.group_id.slice(0,8):'';
+   $('archiveInfo').hidden=back.hidden=stream.hidden=!group;
+   $('archiveIcon').hidden=refresh.hidden=list.hidden=$('archiveSearchBox').hidden=!!group;
+   older.hidden=true;
+   messages.replaceChildren();
+   notice();
+ }
+ function showList(){
+   const id=selected?.group_id;
+   page(null);
+   if(id)list.querySelector('[data-open="'+CSS.escape(id)+'"]')?.focus({preventScroll:true});
+ }
+ function confirmDelete(group){
+   const {group_id:id,revision}=group;
+   $('deleteTitle').textContent=tr('彻底删除「{0}」？',group.name);
+   $('deleteMeta').textContent=tr('{0} 条消息',group.message_count)+' · ID '+id.slice(0,8);
+   $('deleteError').hidden=true;
+   confirmBox.showModal();
+   cancel.focus();
+   remove.onclick=async()=>{
+     if(remove.disabled||!confirmBox.open)return;
+     remove.disabled=cancel.disabled=true;
+     remove.textContent=tr('删除中…');
+     $('deleteError').hidden=true;
+     try{
+       const result=await api('/panel-archives/'+id+'/delete',{revision,confirm:id});
+       if(!result.deleted)throw Error(tr('操作失败'));
+       confirmBox.close();
+       rows=rows.filter(row=>row.group_id!==id);
+       $('archiveCount').textContent=rows.length;
+       drawList();search.focus();
+       notice(tr('已彻底删除「{0}」',group.name)+(result.cleanup_pending?' · '+tr('附件清理将在下次启动时重试'):''));
+     }catch(e){
+       if(e.httpStatus===404||e.httpStatus===409){
+         confirmBox.close();
+         await loadList(e.message);
+       }else{
+         $('deleteError').hidden=false;
+         $('deleteError').textContent=e.message;
+       }
+     }finally{
+       remove.disabled=cancel.disabled=false;
+       remove.textContent=tr('彻底删除');
+     }
+   };
+ }
+ $('archives').onclick=()=>{
+   showList();search.value='';list.scrollTop=0;
+   panel.showModal();void loadList();
+ };
+ refresh.onclick=()=>loadList();
+ search.oninput=()=>{drawList();list.scrollTop=0;notice();};
+ list.onclick=e=>{
+   const button=e.target.closest('button');
+   if(!button||confirmBox.open)return;
+   const group=rows.find(row=>row.group_id===(button.dataset.open||button.dataset.delete));
+   if(!group)return;
+   if(button.dataset.delete){confirmDelete(group);return;}
+   page(group);
+   $('archiveInfo').textContent=tr('只读 · 已停止投递')+' · '+tr('{0} 条消息',group.message_count);
+   back.focus();void loadHistory();
+ };
+ older.onclick=loadHistory;
+ back.onclick=showList;
+ cancel.onclick=()=>confirmBox.close();
+ confirmBox.oncancel=e=>{if(remove.disabled)e.preventDefault();};
+ $('archiveClose').onclick=()=>panel.close();
+ panel.onclose=()=>{
+   if(panel.open)return;
+   ++request;selected=null;rows=[];items=[];
+   list.replaceChildren();messages.replaceChildren();
+ };
+}
+bindArchives();
+
 let order=0,applied=0;
 async function refreshGroups(prefer){
  const n=++order;
@@ -423,6 +577,7 @@ async function refreshGroups(prefer){
    const data=await api('/panel-home');
    if(n<applied)return;
    applied=n;
+   $('archiveCount').textContent=data.archived_count??'';
    const src=$('sourceLink');
    if(data.source_url && /^https?:\/\//i.test(data.source_url)){
      src.href=data.source_url;src.hidden=false;

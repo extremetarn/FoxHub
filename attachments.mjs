@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { openSync, closeSync, readSync, statSync } from 'node:fs';
+import { openSync, closeSync, readSync, statSync, unlinkSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -24,6 +24,35 @@ export function createAttachments(db,state,fail) {
   // File IDs are immutable. Cache just the display metadata, including for
   // pre-upgrade files. Always recheck the actual open file before serving it.
   const cache=new Map();
+  // Record unlinks in the same transaction as the messages. A rollback must
+  // never destroy bytes. A crash or open Windows handle leaves a retry on disk.
+  db.exec('CREATE TABLE IF NOT EXISTS pending_file_removals(id TEXT PRIMARY KEY)');
+  function detachGroup(groupId) {
+    const removed=db.prepare(`DELETE FROM files WHERE id IN (
+      SELECT f.value FROM messages m, json_each(m.file_ids) f WHERE m.group_id=?
+      EXCEPT
+      SELECT f.value FROM messages m, json_each(m.file_ids) f WHERE m.group_id IS NOT ?
+    ) RETURNING id`).all(groupId,groupId);
+    const enqueue=db.prepare('INSERT OR IGNORE INTO pending_file_removals VALUES(?)');
+    for (const {id} of removed) enqueue.run(id);
+    return removed;
+  }
+  function removeDetached(rows) {
+    const done=db.prepare('DELETE FROM pending_file_removals WHERE id=?');
+    let pending=0;
+    for (const {id} of rows) {
+      cache.delete(id);
+      if (!/^[a-f0-9-]{36}$/.test(id) || lookup.get(id)) { done.run(id); continue; }
+      try {
+        for (const path of [filename(id),filename(id)+'.preview']) {
+          try { unlinkSync(path); } catch (e) { if (e.code!=='ENOENT') throw e; }
+        }
+        done.run(id);
+      } catch { pending++; }
+    }
+    return pending;
+  }
+  removeDetached(db.prepare('SELECT id FROM pending_file_removals').all());
   function metadata(id) {
     if (cache.has(id)) return cache.get(id);
     const file=lookup.get(id);
@@ -81,5 +110,5 @@ export function createAttachments(db,state,fail) {
       return bytes;
     }finally{await file.close();}
   }
-  return {metadata,preview,compact};
+  return {metadata,preview,compact,detachGroup,removeDetached};
 }

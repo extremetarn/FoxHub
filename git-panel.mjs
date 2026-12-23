@@ -591,6 +591,7 @@ export function registerGitPanel({ db, route, requireGroup, stateDir }) {
   const get = db.prepare('SELECT id,root,git_dir FROM panel_git_repos WHERE group_id=? AND id=?');
   const drafts = commitDrafts(db);
   const busy = new Set();
+  const writes = new Set();
   const jobs = networkJobs();
   const sync=gitSync({git,status,history,hash,pushTarget});
   const syncOps=['branches','remote','fetch','branch','update-preview','update'];
@@ -633,8 +634,9 @@ export function registerGitPanel({ db, route, requireGroup, stateDir }) {
     if (op==='add') return bind(await repository(body.root));
     if (op==='clone') {
       job=jobs.start(body,res);
+      writes.add(body);
       try { return await cloneRepository(body,job,check,bind,busy); }
-      finally { job.close(); }
+      finally { writes.delete(body); job.close(); }
     }
     const bound = typeof body.repo_id === 'string' && get.get(id,body.repo_id);
     if (!bound) fail(404, '本群没有关联该仓库。');
@@ -643,7 +645,7 @@ export function registerGitPanel({ db, route, requireGroup, stateDir }) {
     const write = committing || ['remove','stage','unstage','ignore','push','branch','fetch','update-preview','update'].includes(op);
     const key = process.platform === 'win32' ? bound.git_dir.toLowerCase() : bound.git_dir;
     if (write && busy.has(key)) fail(409,'该仓库正在执行 Git 操作，请稍后刷新。');
-    if (write) busy.add(key);
+    if (write) { busy.add(key); writes.add(body); }
     try {
       if (['fetch','update-preview'].includes(op)||(op==='branch'&&body.action==='track')||
           (body.request_id && (['preview','push','commit-push'].includes(op)||(op==='review'&&body.push===true))))
@@ -740,8 +742,12 @@ export function registerGitPanel({ db, route, requireGroup, stateDir }) {
       return await pushReviewed(repo,plan,check,job);
     } finally {
       job?.close();
-      if (write) busy.delete(key);
+      if (write) { busy.delete(key); writes.delete(body); }
     }
   });
-  return drafts;
+  return {...drafts, forgetGroup(id) {
+    for (const request of writes) if (request.group_id===id) fail(409,'正在处理本群的 Git 操作，请稍后重试');
+    db.prepare('DELETE FROM panel_git_drafts WHERE repo_id IN (SELECT id FROM panel_git_repos WHERE group_id=?)').run(id);
+    db.prepare('DELETE FROM panel_git_repos WHERE group_id=?').run(id);
+  }};
 }

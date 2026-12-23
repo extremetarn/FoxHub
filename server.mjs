@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { createAttachments, imageType, previewLimit } from './attachments.mjs';
+import { registerArchives } from './archives.mjs';
 import { createCards } from './cards.mjs';
 import { registerGitPanel } from './git-panel.mjs';
 import { provisionRule, readRule, sessionInstructions } from './read-rule.mjs';
@@ -210,7 +211,9 @@ const summary = db.prepare(`SELECT g.*, m.seq AS latest, m.created_at AS last_ti
   coalesce(r.rev,0) AS receipts FROM groups g LEFT JOIN receipt_version r USING(group_id)
   LEFT JOIN messages m ON m.seq=(SELECT max(seq) FROM messages WHERE group_id=g.group_id)
   WHERE g.archived=0 ORDER BY coalesce(m.created_at,g.created_at) DESC`);
+const archiveCount=db.prepare('SELECT count(*) AS n FROM groups WHERE archived=1');
 route('GET', /^\/panel-home$/,()=>({
+  archived_count:archiveCount.get().n,
   image_preview_limit:previewLimit,
   ...cards.overview(), extension:extensionOnline(),
   node_executable:process.execPath,
@@ -289,10 +292,10 @@ route('GET', /^\/v1\/groups$/, () => {
 });
 const activeGroupCreates = new Set();
 route('POST', /^\/v1\/groups$/, async (role, m, q, body) => {
-  const createToken = randomUUID();
+  const createToken = {};
   activeGroupCreates.add(createToken);
   try {
-  return await createGroupRoute(role, m, q, body);
+    return await createGroupRoute(body, createToken);
   } finally { activeGroupCreates.delete(createToken); }
 });
 function groupCreationResult(groupId, codexCreation, replayed = false) {
@@ -305,7 +308,7 @@ function groupCreationResult(groupId, codexCreation, replayed = false) {
   }
   return result;
 }
-async function createGroupRoute(role, m, q, body) {
+async function createGroupRoute(body, createToken) {
   const wizPrompt = gid => `[FoxHub] 群「${name}」(group_id=${gid}) 创建向导新建会话。尚未收到本群投递或定向未读提示时，不主动查收，安静等待。\n${sessionInstructions}`;
   let codexCreation;
   if (Object.keys(body).some(k => !['name', 'zcode_session', 'codex_thread', 'zcode_workspace', 'codex_workspace', 'zcode_project', 'codex_project_id', 'title', 'prompt', 'request_id','agents','omit','agent_projects'].includes(k))) fail(400, 'Unknown field');
@@ -321,6 +324,7 @@ async function createGroupRoute(role, m, q, body) {
   if (draftId) {
     const existing = db.prepare('SELECT * FROM groups WHERE create_request_id=? AND archived=0').get(draftId);
     if (existing) {
+      createToken.group_id=existing.group_id;
       cards.checkRetry(existing.group_id,body.agent_projects);
       if ((existing.zcode_binding === 'creating' && body.zcode_project) || (existing.codex_binding === 'creating' && body.codex_project_id)) {
         try {
@@ -367,6 +371,7 @@ async function createGroupRoute(role, m, q, body) {
   let cxWorkspace = body.codex_workspace ?? null;
   assertSessionFree(zcSession, cxThread, null);
   const groupId = randomUUID();
+  createToken.group_id=groupId;
   try {
     db.exec('BEGIN IMMEDIATE');
     db.prepare(`INSERT INTO groups(group_id,name,zcode_session,zcode_workspace,zcode_binding,codex_thread,codex_workspace,codex_binding,created_at,create_request_id)
@@ -828,6 +833,8 @@ const codexDispatcher = new CodexDispatcher({
   }, adapter: () => import('./codex-adapter.mjs'),
   log: text => appendFileSync(resolve(STATE, 'http.log'), now() + ' ' + text + '\n'),
 });
+registerArchives({db, route, fail, cards, attachments, gitDrafts, activeGroupCreates,
+  state:STATE, sending:codexDispatcher.sending});
 
 let extensionLastPoll = 0;
 const extensionOnline = () => Date.now() - extensionLastPoll < 45000;

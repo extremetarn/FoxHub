@@ -14,6 +14,7 @@ export class CodexDispatcher {
     this.intervalMs = intervalMs;
     this.owner = randomUUID();
     this.running = new Set();
+    this.sending = new Set();
     this.timers = new Map();
     db.exec(`CREATE TABLE IF NOT EXISTS batches (
         batch_id TEXT PRIMARY KEY, idempotency_key TEXT UNIQUE, thread_id TEXT NOT NULL,
@@ -152,6 +153,8 @@ export class CodexDispatcher {
   }
 
   eligible(batch) {
+    // The owner may have deleted this archive while a host probe was awaiting a reply.
+    if (!this.db.prepare('SELECT 1 FROM batch_items WHERE batch_id=? LIMIT 1').get(batch.batch_id)) return false;
     const invalid=this.db.prepare(`SELECT 1 FROM batch_items bi JOIN messages m ON m.seq=bi.message_seq
       LEFT JOIN groups g ON g.group_id=m.group_id AND g.codex_thread=? AND g.archived=0 AND g.codex_binding='ready'
       LEFT JOIN deliveries d ON d.message_seq=bi.message_seq AND d.role='codex' AND d.native_target=?
@@ -203,7 +206,13 @@ export class CodexDispatcher {
         }
       }
       this.apply(batch, 'dispatching');
-      const result = await adapter.hubWake({ profile: this.profile(), thread_id: threadId, messages: this.messages(batch), idempotency_key: batch.idempotency_key, batch_id: batch.batch_id });
+      // The adapter may create a durable delivery after its own asynchronous
+      // lifecycle check. Don't let deletion race that final hand-off.
+      this.sending.add(batch.batch_id);
+      let result;
+      try {
+        result = await adapter.hubWake({ profile: this.profile(), thread_id: threadId, messages: this.messages(batch), idempotency_key: batch.idempotency_key, batch_id: batch.batch_id });
+      } finally { this.sending.delete(batch.batch_id); }
       if (result.deferred) this.apply(batch, 'deferred', null, result.reason);
       else if (result.delivery) this.apply(batch, result.delivery.state, result.delivery);
       else throw Error('Hub wake returned no delivery or deferred state');

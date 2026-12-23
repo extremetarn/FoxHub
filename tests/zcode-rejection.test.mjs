@@ -512,7 +512,7 @@ test('the panel names a rejected ZCode delivery by what the hub will still do ab
   try {
     // The script as the panel is served it, with only what the receipt renderer needs.
     const source=await (await fetch(f.url+'/panel-app.js')).text();
-    const from=source.indexOf('const states='),to=source.indexOf('function routeLabel(m){');
+    const from=source.indexOf('const states='),to=source.indexOf('function routeLabel(');
     assert.ok(from>0&&to>from);
     const render=runPanel(source.slice(from,to)+'\nreceipts',{esc:String,icon:()=>'[check]',nameOf:id=>id,extension:true});
     const html=d=>render({sender:'codex',acked_by:[],deliveries:[d]});

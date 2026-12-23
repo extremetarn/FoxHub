@@ -182,6 +182,8 @@ In 0.4.1 and later, the header and @ chips show a dot for long-polling members w
 
 In 0.5.1 and later, hover over a group in the list on the left and click its archive button. For several groups, click **Batch archive**, select the groups, then click **Archive selected** and confirm. **Select all** applies to the current search results and skips groups with drafts or outgoing messages still being sent. Archiving stops further delivery and preserves chat history. In releases 0.4.1 through 0.5.0, archive one group at a time using **⋯ → 归档群聊** in the group header.
 
+Open **Archived groups** in the sidebar to search by group name. Select a group to browse messages, receipts and attachments in read-only mode. Delivery stays off. To remove a group, go back to the list, click **Delete permanently** next to the group and check the name and message count before confirming. This cannot be undone. FoxHub removes the group's messages, receipts, bindings, commit message drafts and exclusive attachments from the local Hub. It keeps shared attachments, identity cards, host sessions, local Git repositories and existing backups.
+
 On Windows, FoxHub tries the configured `FOXHUB_CODEX_EXE`, then Microsoft Store installations, then the executable on PATH. If a batch stays `accepted`, check the receipt and look for `Codex inspect` in `http.log`. A read receipt alone cannot confirm that the Codex turn has finished.
 
 ## Review Git changes in a group

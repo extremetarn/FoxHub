@@ -69,6 +69,9 @@ label.grp.pick{display:flex;align-items:center;margin:0;font-size:inherit;color:
 .avatar svg{width:100%;height:100%}
 .nav{margin:10px 14px;justify-content:flex-start;padding:11px;color:#534c6c;font-weight:600}
 .nav small{margin-left:auto;background:#eeebf6;padding:1px 8px;border-radius:8px}
+#archives{margin-bottom:0}
+#cards{margin-top:0}
+#archives,#cards{padding-block:9px;flex:none}
 footer{border-top:1px solid var(--line);padding:13px 17px;justify-content:space-between}
 #myself{padding:3px;gap:10px}
 main{position:relative;isolation:isolate;flex:1;display:flex;flex-direction:column;min-width:0}
@@ -308,3 +311,56 @@ html:not(:lang(zh)) #pickTools{flex-wrap:wrap;max-width:100%;gap:0}
 html:not(:lang(zh)) #pickTools .mini{padding:4px 5px;font-size:12px}
 html:not(:lang(zh)) .member button{padding:7px 9px}
 html:not(:lang(zh)) #sheet label,html:not(:lang(zh)) #sheet small{overflow-wrap:anywhere}
+
+/* The archive has its own scroll position and never replaces the live composer. */
+#archivePanel,#archiveConfirm{border:1px solid var(--line);border-radius:21px;background:white;padding:0;color:inherit;box-shadow:0 20px 80px #30264636}
+#archivePanel::backdrop,#archiveConfirm::backdrop{background:#24213952;backdrop-filter:blur(5px)}
+#archivePanel[open]{display:flex;flex-direction:column;width:min(690px,94vw);height:min(650px,86dvh);max-height:94dvh;overflow:hidden}
+.archiveTop{padding:17px 19px;gap:8px;flex:none}
+#archiveIcon{background:var(--soft);color:var(--ac);padding:9px;border-radius:12px;margin-right:4px}
+#archiveTitle{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#archiveInfo{color:#716698}
+#archiveSearchBox{margin:0 22px 12px;flex:none;background:#f5f4fa}
+#archiveSearchBox #archiveSearch{background:none;border:0;padding-inline:0;font-size:13px;color:#363149;outline:0}
+#archiveStatus{margin:0;padding:9px 22px;font-size:13px;color:#62548f;background:#f6f4fc;overflow-wrap:anywhere;max-height:24%;overflow:auto;flex:none}
+#archiveList,#archiveStream{overflow:auto;overscroll-behavior:contain;flex:1;min-height:0}
+#archiveList{padding:0 12px 12px}
+.archiveRow{display:flex;align-items:center;gap:6px;padding:4px 7px 4px 0}
+.archiveRow+.archiveRow{border-top:1px solid var(--line)}
+.archiveOpen{flex:1;text-align:left;padding:13px 12px;gap:14px;border-radius:13px}
+.archiveOpen .line{justify-content:space-between}
+.archiveOpen b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px}
+.archiveOpen .preview{margin:0}
+.archiveOpen .line+.line{margin-top:5px}
+.archiveOpen small,.archiveOpen time{font-size:12px;color:#716d84;white-space:nowrap;flex:none}
+.archiveRemove{flex:none;font-size:13px;padding:9px 11px}
+.archiveRemove:hover{background:#fef0f1;color:#a32a3d}
+.archiveRemove svg{width:17px;height:17px}
+.archiveEmpty{height:100%;display:grid;place-content:center;justify-items:center;color:var(--muted);gap:10px}
+.archiveEmpty svg{width:46px;height:46px;padding:10px;background:var(--soft);border-radius:15px;color:var(--ac)}
+#archiveStream{padding:18px 22px 0;background:#f1effa;overflow-anchor:none}
+#archiveOlder{display:flex;margin:0 auto 18px;background:#fff;color:var(--ac);font-size:13px}
+#archiveConfirm{width:min(410px,94vw);padding:24px;max-height:92dvh;overflow-wrap:anywhere}
+#archiveConfirm>i{padding:11px;border-radius:14px;background:#fcecee;color:#b33749;margin-bottom:12px}
+#deleteMeta{display:block;margin-top:4px}
+#deleteDetail,#deleteError{margin-top:16px}
+#deleteKept{color:var(--muted);margin-top:6px;font-size:13px}
+#deleteArchive{background:#b43749;color:white}
+#deleteArchive:hover{background:#9f293a}
+@media(max-width:580px){
+ .archiveTop{padding:12px}
+ #archiveSearchBox{margin-inline:14px}
+ #archiveList{padding-inline:7px}
+ .archiveOpen{padding:12px 7px;gap:9px}
+ .archiveRemove span{display:none}
+ .archiveRemove{padding:10px}
+ .archiveRow{padding-right:0;gap:0}
+ #archiveStream{padding:14px 12px 0}
+}
+@media(max-width:410px){
+ .archiveOpen .emblem{display:none}
+ #archiveConfirm{padding:18px}
+}
+@media(max-height:530px){
+ #archives,#cards{margin-block:0;padding-block:4px}
+}

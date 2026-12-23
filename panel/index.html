@@ -18,6 +18,7 @@
  </div>
  <p id="listNote" class="note" role="status" aria-live="polite" hidden></p>
  <div id="groups"></div>
+ <button id="archives" class="nav" aria-haspopup="dialog" aria-controls="archivePanel"><i data-icon="archive"></i>已归档群聊 <small id="archiveCount"></small></button>
  <button id="cards" class="nav"><i data-icon="card"></i>身份卡 <small id="cardCount"></small></button>
  <div class="legal"><a href="/license" target="_blank" rel="noopener">AGPL-3.0-only</a><a id="sourceLink" hidden target="_blank" rel="noopener noreferrer">源代码</a></div>
  <footer><button id="myself"></button><button id="language" class="icon" data-icon="globe" title="界面语言" aria-haspopup="dialog" aria-controls="languageDialog"></button><button id="appearance" class="icon" data-icon="palette" title="聊天外观"></button></footer>
@@ -53,6 +54,31 @@
   </div>
  </div>
 </main>
+<dialog id="archivePanel" aria-labelledby="archiveTitle">
+ <div class="line archiveTop">
+  <i id="archiveIcon" data-icon="archive"></i>
+  <button class="icon" id="archiveBack" data-icon="back" title="返回归档列表" hidden></button>
+  <div class="grow"><h2 id="archiveTitle">已归档群聊</h2><small id="archiveInfo" hidden></small></div>
+  <button id="archiveRefresh" class="icon" data-icon="refresh" title="刷新"></button>
+  <button id="archiveClose" class="icon" data-icon="x" title="关闭"></button>
+ </div>
+ <div id="archiveSearchBox" class="search"><i data-icon="search"></i><input id="archiveSearch" type="search" placeholder="搜索已归档群聊" aria-label="搜索已归档群聊" autofocus></div>
+ <div class="line" id="archiveStatus" role="status" hidden><span class="grow"></span><button id="archiveRetry" class="soft" hidden>重试</button></div>
+ <div id="archiveList"></div>
+ <div id="archiveStream" tabindex="0" aria-label="群消息" hidden>
+  <button id="archiveOlder" hidden>加载更早的消息</button>
+  <div id="archiveMessages"></div>
+ </div>
+</dialog>
+<dialog id="archiveConfirm" aria-labelledby="deleteTitle" aria-describedby="deleteDetail deleteKept">
+ <i data-icon="trash"></i>
+ <h2 id="deleteTitle"></h2>
+ <small id="deleteMeta"></small>
+ <p id="deleteDetail">群内消息和仅此群使用的附件将被永久删除，无法恢复。</p>
+ <p id="deleteKept">身份卡、宿主会话和本地 Git 仓库会保留。</p>
+ <p id="deleteError" class="danger" role="alert" hidden></p>
+ <div class="btns"><button id="deleteCancel" autofocus>取消</button><button id="deleteArchive">彻底删除</button></div>
+</dialog>
 <dialog id="gitPanel" aria-labelledby="gitTitle">
  <div class="gitTop">
   <i data-icon="branch"></i><h2 id="gitTitle">Git</h2><span id="gitGroup"></span>
