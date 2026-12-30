@@ -6,8 +6,29 @@ const fail=(status,message)=>{throw Object.assign(Error(message),{status});};
 const stale=()=>fail(409,'分支、远端或工作区已变化，请刷新后重新核对。');
 const split=s=>s.split(/\r?\n/).filter(Boolean);
 const oid=/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
-function clean(state,switching=false){
-  if (state.blocked&&!(switching&&state.detached)) fail(409,state.blocked);
+// Detect file/directory collisions in either direction without comparing every pair.
+// A rename is treated as a deletion plus an addition. Git remains the final guard.
+function overlaps(local,incoming) {
+  const fold=p=>process.platform==='win32'||process.platform==='darwin'?p.toLowerCase():p;
+  const parents=(name,visit)=>{
+    for(let i=name.indexOf('/');i>=0;i=name.indexOf('/',i+1))visit(name.slice(0,i));
+  };
+  const paths=new Set(),dirs=new Set();
+  for(const file of incoming) {
+    const path=fold(file);
+    paths.add(path);
+    parents(path,dir=>dirs.add(dir));
+  }
+  return local.filter(file=>{
+    const path=fold(file.replace(/\/$/,''));
+    let hit=paths.has(path)||dirs.has(path);
+    parents(path,dir=>{if(paths.has(dir))hit=true;});
+    return hit;
+  });
+}
+
+function checkSwitch(state){
+  if (state.blocked&&!state.detached) fail(409,state.blocked);
   if (state.staged.length||state.working.length)
     fail(409,'工作区还有改动，请先提交或在本机保存改动。仍可单独获取远端分支。');
 }
@@ -54,18 +75,22 @@ export function gitSync({git,status,history,hash,pushTarget}){
     try {await git(root,['check-ref-format','refs/heads/'+name]);}
     catch {fail(400,'分支名称无效，请核对名称。');}
   }
+  // status.index deliberately omits unstaged edits. Include their paths and
+  // version keys so a review cannot be reused after the working tree changes.
+  const snapshot=state=>hash([state.index,state.working]);
   async function current(repo,initial,check,switching=false){
     const latest=await status(repo);
     check();
-    if (latest.index!==initial.index) stale();
-    clean(latest,switching);
+    if (snapshot(latest)!==snapshot(initial)) stale();
+    if (switching) checkSwitch(latest);
+    else if (latest.blocked) fail(409,latest.blocked);
     return latest;
   }
   async function changeBranch(repo,state,body,check,job){
     const {root}=repo,{name,action}=body;
     if (!['create','switch','track'].includes(action)) fail(400,'未知的分支操作。');
     await validateBranch(root,name);
-    clean(state,true);
+    checkSwitch(state);
     if (!state.head) fail(409,'当前分支还没有提交。');
     const local=(await branches(root)).local.find(r=>r.name===name);
     if (action==='switch'){
@@ -93,8 +118,39 @@ export function gitSync({git,status,history,hash,pushTarget}){
     if (after.branch!==name) stale();
     return {branch:name,head:after.head};
   }
+  async function updateRisk(root,state,head,ahead,mode) {
+    const {staged,working}=state;
+    const rebase=ahead&&mode==='rebase';
+    const local=[...new Set([...staged,...working].map(f=>f.path))];
+    const base=ahead?(await git(root,['merge-base',state.head,head],{allow:[1]})).trim():state.head;
+    if (!base) return {reason:'两个分支没有可用的共同祖先，请在本机确认历史。',paths:[]};
+    if (rebase) {
+      const tracked=[...new Set([...staged,...working.filter(f=>f.code!=='?')].map(f=>f.path))];
+      if (tracked.length) return {reason:'变基前需要处理以下改动。可以改用合并，或先用 git stash 临时收起改动。',paths:tracked};
+    } else if (ahead&&staged.length) {
+      return {reason:'分支已分叉。为避免把暂存内容带入合并提交，请先处理以下暂存改动。',paths:staged.map(f=>f.path)};
+    }
+    const changed=async(from,flags=[])=>(
+      await git(root,['diff','--no-ext-diff','--no-textconv','--no-renames','--name-only','-z',...flags,from,head,'--'])
+    ).split('\0').filter(Boolean);
+    if (local.length) {
+      // On a diverged branch a two-tip diff also includes local-only commits.
+      // Only compare the remote side of the fork with pending local edits.
+      const paths=overlaps(local,await changed(base));
+      if (paths.length) return {reason:'更新可能覆盖以下本地文件。请先移开同名新文件，或用 git stash -u 临时收起改动。',paths};
+    }
+    if (rebase) {
+      // Rebase resets to the upstream tree and has no --no-overwrite-ignore.
+      const ignored=(await git(root,['ls-files','-z','--others','--ignored','--exclude-standard','--directory'])).split('\0').filter(Boolean);
+      if (ignored.length) {
+        const paths=overlaps(ignored,await changed(state.head,['--diff-filter=A']));
+        if(paths.length)return {reason:'远端新增文件可能覆盖本机忽略的路径。请先备份并在本机检查。',paths};
+      }
+    }
+    return null;
+  }
   async function update(repo,state,body,check,job,preview){
-    clean(state);
+    if (state.blocked) fail(409,state.blocked);
     const {root}=repo,mode=body.mode;
     if (!state.head||!['merge','rebase'].includes(mode)) fail(400,'请确认已有提交，并选择合并或变基。');
     const dest=await pushTarget(repo,state);
@@ -110,40 +166,18 @@ export function gitSync({git,status,history,hash,pushTarget}){
     const head=(await git(root,['rev-parse','--quiet','--verify',tracking],{allow:[1]})).trim();
     if (!oid.test(head)) stale();
     const [ahead,behind]=(await git(root,['rev-list','--left-right','--count',state.head+'...'+head,'--'])).trim().split(/\s+/).map(Number);
-    const token=hash([identity,state.index,head,mode]);
+    const token=hash([identity,snapshot(state),head,mode]);
+    if (!preview&&(body.token!==token||!behind)) stale();
+    const risk=behind?await updateRisk(root,state,head,ahead,mode):null;
     if ((await pushTarget(repo,state)).identity!==identity) stale();
     if (preview){
       const commits=behind?await history(root,state.head+'..'+head,20):[];
       await current(repo,state,check);
-      return {name:remote+'/'+branch,head,mode,ahead,behind,commits,token};
+      return {name:remote+'/'+branch,head,mode,ahead,behind,commits,token,risk,
+        dirty:!!(state.staged.length||state.working.length)};
     }
-    if (body.token!==token||!behind) stale();
-    if (ahead&&!(await git(root,['merge-base',state.head,head],{allow:[1]})).trim())
-      fail(409,'两个分支没有可用的共同祖先，请在本机确认历史。');
+    if (risk) fail(409,risk.reason);
     const rebase=ahead&&mode==='rebase';
-    if(rebase){
-      // Rebase starts by resetting to the upstream tree. Git does not offer
-      // --no-overwrite-ignore for rebase, so protect ignored paths explicitly.
-      const ignored=(await git(root,['ls-files','-z','--others','--ignored','--exclude-standard','--directory'])).split('\0').filter(Boolean);
-      if(ignored.length){
-        const fold=s=>process.platform==='win32'?s.toLowerCase():s;
-        const files=new Set(ignored.map(f=>fold(f.replace(/\/$/,''))));
-        const additions=(await git(root,['diff','--no-renames','--diff-filter=A','--name-only','-z',state.head,head,'--'])).split('\0').filter(Boolean);
-        const added=new Set(additions.map(fold));
-        const overlaps=(name,paths)=>{
-          let path=fold(name);
-          while(path){
-            if(paths.has(path))return true;
-            const end=path.lastIndexOf('/');
-            if(end<0)break;
-            path=path.slice(0,end);
-          }
-          return false;
-        };
-        if(additions.some(n=>overlaps(n,files))||ignored.some(n=>overlaps(n,added)))
-          fail(409,'远端新增文件可能覆盖本机忽略的路径。请先备份并在本机检查。');
-      }
-    }
     const args=rebase?
       ['-c','rebase.updateRefs=false','rebase','--no-autostash','--rebase-merges','--no-fork-point',head]:
       ['merge','--no-edit','--no-autostash','--no-overwrite-ignore',ahead?'--ff':'--ff-only',head];

@@ -765,6 +765,31 @@ async function syncFixture(t){
   return {...local,peer,send,action,remote};
 }
 
+test('update previews remain available with edits, and a risk never offers or sends a confirmation',async()=>{
+  const src=readFileSync(join(import.meta.dirname,'../panel/git.js'),'utf8');
+  const events=[],dialogs=[],button={};
+  const plan={behind:1,ahead:0,dirty:true,token:'reviewed',head:'tip',name:'origin/main',commits:[{}],
+    risk:{reason:'覆盖风险',paths:['<unsafe>']}};
+  const update=runPanel(src.slice(src.indexOf('async function update(fromPush'),src.indexOf("const picker=$('gitPicker')"))+'update',{
+    repo:{id:'repo'},state:{push:{name:'origin/main'},branch:'main'},loadDraft:()=>null,saveDraft(){},
+    hasChanges:()=>true,context:()=>'',accountSummary:()=>'',notice(){},short:String,summary:()=>'',shownPath:String,
+    esc:s=>s.replaceAll('<','&lt;').replaceAll('>','&gt;'),$:()=>button,prompt:{querySelector:()=>({value:'merge'})},
+    ask(title,html,action,setup){dialogs.push({title,html,action});setup?.();return true;},
+    async afterChange(op){events.push(op);return op==='update-preview'?plan:{head:'tip'};}
+  });
+  await update(true);
+  assert.deepEqual(events,['update-preview']);
+  assert.match(dialogs[0].html,/远端有新提交/);
+  assert.equal(dialogs[0].action,'获取并预览');
+  assert.equal(dialogs[1].action,null);
+  assert.match(dialogs[1].html,/&lt;unsafe&gt;/);
+  assert.doesNotMatch(dialogs[1].html,/<unsafe>/);
+  plan.risk=null;
+  await update();
+  assert.match(dialogs[3].html,/本地改动将保留/);
+  assert.deepEqual(events,['update-preview','update-preview','update']);
+});
+
 test('branch management fetches without touching files, tracks, creates and switches local branches',async t=>{
   const {root,peer,send,action,remote,git,write}=await syncFixture(t);
   peer('switch','-c','feature/中文');
@@ -779,7 +804,10 @@ test('branch management fetches without touching files, tracks, creates and swit
   const main=listing.local[0];
   const track={...remote,action:'track',name:'feature/中文'};
   await action('branch',track,409);
-  await action('update-preview',{mode:'merge'},409);
+  const unchanged=await action('update-preview',{mode:'merge'});
+  assert.equal(unchanged.behind,0);
+  assert.equal(unchanged.dirty,true);
+  assert.equal(readFileSync(join(root,'unsaved'),'utf8'),'stay');
   unlinkSync(join(root,'unsaved'));
   await action('branch',track);
   assert.equal(git('branch','--show-current'),'feature/中文');
@@ -819,6 +847,110 @@ test('reviewed update fast forwards only to the reviewed ref and rejects changed
   assert.equal(updated.result,'ff');
   assert.equal(git('rev-parse','HEAD'),peer('rev-parse','HEAD'));
   assert.equal((await action('update-preview',{mode:'merge'})).behind,0);
+});
+
+test('check the remote before committing, then fast-forward with staged, unstaged and untracked work intact',async t=>{
+  const {git,peer,send,action,write,root,status}=await syncFixture(t);
+  const old=git('rev-parse','HEAD');
+  write('base','index\n');git('add','base');write('base','disk\n');
+  write('staged-new','new\n');git('add','staged-new');
+  write('notes','local');
+  const before=git('status','--porcelain');
+  send('incoming');
+  const denied=await action('review',{push:true},409);
+  assert.equal(denied.code,'GIT_REMOTE_AHEAD');
+  assert.equal(git('rev-parse','HEAD'),old);
+  const preview=()=>action('update-preview',{mode:'rebase'});
+  const plan=await preview();
+  assert.equal(plan.behind,1);assert.equal(plan.dirty,true);assert.equal(plan.risk,null);
+  assert.equal((await status()).push.behind,1);
+  assert.equal(git('rev-parse','HEAD'),old);
+  assert.equal(git('status','--porcelain'),before);
+  write('notes','edited after preview');
+  await action('update',plan,409);
+  assert.equal(git('rev-parse','HEAD'),old);
+  const fresh=await preview();
+  assert.equal((await action('update',fresh)).result,'ff');
+  assert.equal(git('rev-parse','HEAD'),peer('rev-parse','HEAD'));
+  assert.equal(git('status','--porcelain'),before);
+  assert.equal(git('show',':base'),'index');
+  assert.equal(git('show',':staged-new'),'new');
+  assert.equal(readFileSync(join(root,'base'),'utf8'),'disk\n');
+  assert.equal(readFileSync(join(root,'notes'),'utf8'),'edited after preview');
+  const review=await action('review',{push:true});
+  const result=await action('commit-push',{message:'after update',token:review.token,push_token:review.plan.token});
+  assert.equal(result.pushed,git('rev-parse','HEAD'));
+  assert.equal(git('rev-parse','HEAD^'),fresh.head);
+  assert.equal(git('show','HEAD:base'),'index');
+  assert.equal(readFileSync(join(root,'base'),'utf8'),'disk\n');
+});
+
+test('preview names colliding files and directories without allowing confirmed or forged updates',async t=>{
+  const {root,git,send,action,write}=await syncFixture(t);
+  const old=git('rev-parse','HEAD');
+  send('base','server\n');send('other');send('node');
+  write('base','pending\n');write('other','local');write('notes','keep');
+  mkdirSync(join(root,'node'));write('node/child','local');
+  for(const staged of [false,true]){
+    if(staged)git('add','base');
+    const before=git('status','--porcelain');
+    const plan=await action('update-preview',{mode:'merge'});
+    assert.equal(plan.behind,3);
+    assert.deepEqual(plan.risk.paths.sort(),['base','node/child','other']);
+    assert.match(plan.risk.reason,/覆盖/);
+    await action('update',{...plan,risk:null},409);
+    assert.equal(git('rev-parse','HEAD'),old);
+    assert.equal(git('status','--porcelain'),before);
+    assert.equal(readFileSync(join(root,'base'),'utf8'),'pending\n');
+    assert.equal(readFileSync(join(root,'other'),'utf8'),'local');
+    assert.equal(readFileSync(join(root,'node/child'),'utf8'),'local');
+  }
+});
+
+test('diverged branches distinguish merge, rebase and local-only edits without an automatic stash',async t=>{
+  const {root,git,send,action,write}=await syncFixture(t);
+  send('incoming');
+  write('local','committed\n');git('add','local');git('commit','-m','local only');
+  const old=git('rev-parse','HEAD');
+  write('local','edited after commit\n');git('add','local');write('notes','keep');
+  const preview=mode=>action('update-preview',{mode});
+  for(const mode of ['merge','rebase']){
+    const plan=await preview(mode);
+    assert.deepEqual(plan.risk.paths,['local']);
+    assert.match(plan.risk.reason,mode==='merge'?/暂存/:/变基/);
+    await action('update',plan,409);
+    assert.equal(git('rev-parse','HEAD'),old);
+    assert.equal(git('show',':local'),'edited after commit');
+  }
+  git('restore','--staged','--','local');
+  assert.match((await preview('rebase')).risk.reason,/变基/);
+  const plan=await preview('merge');
+  assert.equal(plan.risk,null);
+  assert.equal((await action('update',plan)).result,'merge');
+  assert.equal(git('show','HEAD:local'),'committed');
+  assert.equal(readFileSync(join(root,'local'),'utf8'),'edited after commit\n');
+  assert.equal(readFileSync(join(root,'notes'),'utf8'),'keep');
+  assert.equal(git('stash','list'),'');
+});
+
+test('rebase keeps independent untracked files and refuses incoming name collisions',async t=>{
+  const {root,git,send,action,write}=await syncFixture(t);
+  send('incoming');
+  write('local','local\n');git('add','local');git('commit','-m','local');
+  const old=git('rev-parse','HEAD');
+  write('incoming','mine');write('notes','keep');
+  const preview=()=>action('update-preview',{mode:'rebase'});
+  const blocked=await preview();
+  assert.deepEqual(blocked.risk.paths,['incoming']);
+  await action('update',blocked,409);
+  assert.equal(git('rev-parse','HEAD'),old);
+  assert.equal(readFileSync(join(root,'incoming'),'utf8'),'mine');
+  unlinkSync(join(root,'incoming'));
+  const plan=await preview();
+  assert.equal(plan.risk,null);
+  assert.equal((await action('update',plan)).result,'rebase');
+  assert.equal(readFileSync(join(root,'notes'),'utf8'),'keep');
+  assert.equal(git('rev-parse','HEAD^'),plan.head);
 });
 
 for(const mode of ['merge','rebase'])test('reviewed '+mode+' integrates diverged history locally and pauses on conflicts',async t=>{

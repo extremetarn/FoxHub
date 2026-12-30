@@ -12,7 +12,7 @@ import { gitSync } from './git-sync.mjs';
 
 const run = promisify(execFile);
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const fail = (status, message) => { throw Object.assign(Error(message), { status }); };
+const fail = (status, message, panelCode) => { throw Object.assign(Error(message), { status, panelCode }); };
 const stale = () => fail(409, '分支或改动已经变化，请刷新后重新核对。');
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const MAX_FILES = 5000, MAX_DIFF = 512 * 1024, LOG_LIMIT = 60;
@@ -365,7 +365,7 @@ async function pushPlan(repo, state, withCommit=false, expectedIdentity,job) {
   if (base) {
     if (!state.head) fail(409,'远端已有同名分支，请先在本机同步。');
     try { await git(root,['merge-base','--is-ancestor',base,state.head]); }
-    catch { fail(409, '远端已有本地未包含的提交。请先在本机同步，FoxHub 不会强推。'); }
+    catch { fail(409, '远端有新提交，请先预览更新。', 'GIT_REMOTE_AHEAD'); }
   }
   const range = state.head && (base ? base+'..' : '') + state.head;
   const commits = await history(root,range);

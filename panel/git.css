@@ -80,6 +80,10 @@
 #gitDetails .gitRemoteBar select{flex:1;min-width:0;padding:7px 9px}
 .gitRemoteBar button{padding:8px 10px;color:#5d44ae}
 #gitDetails .gitSuccess{color:#16724a}
+#gitUpdate.incoming{background:#6546bc;color:white}
+#gitDetails .gitUpdateNote{margin-top:12px;padding:10px 12px;border-radius:10px;background:#f2effc;color:#513798;font-size:13px;line-height:1.55}
+#gitDetails .gitUpdateNote.danger{background:#fff1ed;color:#933b2c}
+#gitDetails .gitUpdateNote .gitReview{margin:8px 0 0;max-height:21dvh;background:#fff;color:var(--ink);white-space:pre-wrap}
 #gitDetails .danger{color:#a84941}
 #gitBranchFind{margin:12px 0 6px}
 #gitBranchRows{overflow:auto;max-height:44dvh;overscroll-behavior:contain}

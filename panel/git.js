@@ -64,6 +64,8 @@
    button('gitBranches',live);
    button('gitAccount',live&&!!push?.origin);
    button('gitUpdate',writable&&!!state.head&&!!push?.remote);
+   $('gitUpdate').textContent=tr('更新')+(push?.behind?' ↓'+push.behind:'');
+   $('gitUpdate').className=(push?.behind||push?.needsUpdate)?'incoming':'';
    $('gitAccount').title=push?.origin?tr('切换 {0} 的登录账号',push.origin):tr('HTTP 或 HTTPS 远端可选择登录账号');
    $('gitUpdate').title=push?.remote?tr('获取并预览 {0} 的更新',push.name):tr('请先关联远端和跟踪分支');
    const reason=panelStatus(state?.blocked)||(!n?(autoStage?tr('请勾选要提交的文件'):tr('请先暂存要提交的文件')):state.staged.some(f=>f.blocked)?tr('暂存区含特殊路径，请在本机检查'):'');
@@ -108,7 +110,7 @@
      if(op==='list')pairPanel();
      throw Error(key?tr('配对文件不匹配，请选择当前 FoxHub 数据目录中的文件。'):op==='list'?tr('本机 Git 尚未配对。'):tr('配对已失效，请关闭 Git 后重新打开。'));
    }
-   if(!res.ok)throw Error(panelStatus(out.error)||tr('Git 操作未完成。'));
+   if(!res.ok)throw Object.assign(Error(panelStatus(out.error)||tr('Git 操作未完成。')),{code:out.code});
    if(op==='list')paired=true;
    return out;
  }
@@ -172,13 +174,28 @@
  async function perform(msg,fn){
    if(busy)return;
    busy=true;controls();notice(msg);
-   try { const info=await fn();notice(info||panelStatus(state?.blocked)||'',!!state?.blocked&&!info); }
+   try {
+     let info;
+     try {info=await fn();}
+     catch(e){
+       if(e.code!=='GIT_REMOTE_AHEAD'||!state?.push?.remote)throw e;
+       // A push review can discover new commits before tracking refs are refreshed.
+       // Offer a preview, but never resume the original commit or push implicitly.
+       state.push.reason='远端有新提交，请先预览更新。';
+       state.push.needsUpdate=true;
+       $('gitTracking').textContent=$('gitTracking').title=e.message;
+       info=await update(true);
+     }
+     notice(info||panelStatus(state?.blocked)||'',!!state?.blocked&&!info);
+   }
    catch(e){notice(e.name==='TimeoutError'||e instanceof TypeError?tr('与本机服务的连接中断，请刷新核实操作结果。'):e.message,true);}
    finally{busy=false;controls();}
  }
  function ask(title,html,action,setup){
    $('gitQuestion').textContent=title;$('gitDetails').innerHTML=html;$('gitOK').textContent=action;
-   button('gitOK',true);
+   $('gitOK').hidden=!action;
+   prompt.querySelector('[value="cancel"]').textContent=action?tr('取消'):tr('关闭');
+   button('gitOK',!!action);
    prompt.returnValue='';prompt.showModal();
    $('gitDetails').scrollTop=0;
    setup?.();
@@ -226,7 +243,7 @@
    showAccount();
    const target=push?.name||upstream;
    track.textContent=panelStatus(push?.reason)||(!head?tr('尚无提交'):!push?tr('请刷新仓库状态'):
-     '→ '+target+'  '+(push.publish?tr('本地无跟踪记录'):push.ahead||push.behind?'↑'+push.ahead+'  ↓'+push.behind:tr('已同步')));
+     '→ '+target+'  '+(push.publish?tr('本地无跟踪记录'):push.ahead||push.behind?'↑'+push.ahead+'  ↓'+push.behind:tr('上次检查已同步')));
    track.title=track.textContent+tr('。基于本地记录，推送前会连接远端核实。');
    renderDrafts(state.drafts||[]);
    $('gitLocal').textContent=tr('本地更改 ')+new Set([...staged,...working].map(f=>f.path)).size;
@@ -388,38 +405,47 @@
    }
  }
  $('gitBranches').onclick=()=>perform(tr('正在读取分支…'),branchDesk);
- $('gitUpdate').onclick=()=>perform('',async()=>{
+ $('gitUpdate').onclick=()=>perform('',()=>update());
+ async function update(fromPush=false){
    const key='foxhub-update-'+repo.id;
    const mode=loadDraft(key)==='rebase'?'rebase':'merge';
    const choice=(value,title,help)=>'<label class="gitIgnoreChoice"><input type="radio" name="update" value="'+value+'"'+
       (mode===value?' checked':'')+'>'+title+'<small>'+help+'</small></label>';
-   const html=context()+`<p>${tr('从')} <b>`+esc(state.push.name)+`</b> ${tr('更新当前分支')}</p>`+accountSummary(state.push)+
+   const html=(fromPush?'<p class="gitUpdateNote">'+tr('远端有新提交，请先预览更新。')+'</p>':'')+
+     context()+`<p>${tr('从')} <b>`+esc(state.push.name)+`</b> ${tr('更新当前分支')}</p>`+accountSummary(state.push)+
      choice('merge',tr('合并 · Merge'),tr('出现分叉时保留两边的提交，生成合并提交。'))+
      choice('rebase',tr('变基 · Rebase'),tr('把本地提交重放到远端最新提交之后，会改变本地提交编号。'))+
      `<p>${tr('可以快进时直接快进。此选择按仓库保存在本机。预览仅获取远端提交，确认后才更新工作文件。')}</p>`+
-     (hasChanges()?`<p class="danger">${tr('请先提交或保存工作区改动，再更新。')}</p>`:'')+
+     (!fromPush&&hasChanges()?'<p class="gitUpdateNote">'+tr('可以先查看远端更新。预览不会修改工作区或暂存区。')+'</p>':'')+
      `<button type="button" id="gitSaveMode">${tr('仅保存设置')}</button>`;
    let saveOnly=false;
    const proceed=await ask(tr('更新仓库'),html,tr('获取并预览'),()=>{
-     button('gitOK',!hasChanges());
      $('gitSaveMode').onclick=()=>{saveOnly=true;prompt.close();};
    });
-   if(!saveOnly&&!proceed)return;
+   if(!saveOnly&&!proceed)return fromPush?tr('远端有新提交，请先预览更新。'):'';
    const selected=prompt.querySelector('input[name="update"]:checked').value;
    saveDraft(key,selected);
    if(saveOnly)return tr('已保存更新方式 · ')+(selected==='merge'?tr('合并'):tr('变基'));
    const plan=await afterChange('update-preview',{mode:selected});
    if(!plan.behind)return plan.ahead?tr('没有新提交，本地领先 {0} 个提交。',plan.ahead):tr('当前分支已是最新。');
    const label=!plan.ahead?tr('快进'):selected==='merge'?tr('合并'):tr('变基');
+   const risk=plan.risk;
+   const local=risk?'<div class="gitUpdateNote danger"><b>'+esc(panelStatus(risk.reason))+'</b>'+
+     (risk.paths.length?'<ul class="gitReview">'+risk.paths.map(path=>'<li dir="auto">'+esc(shownPath(path))+'</li>').join('')+'</ul>':'')+'</div>':
+     plan.dirty?'<p class="gitUpdateNote">'+tr('本地改动将保留，不会自动提交或贮藏。')+'</p>':'';
    const details=context()+'<p>'+tr('从 {0} 更新到 {1}，本地领先 {2} 个提交，落后 {3} 个提交。',esc(plan.name),short(plan.head),plan.ahead,plan.behind)+'</p>'+
-     (plan.ahead?'<p class="danger">'+(selected==='rebase'?tr('将重写本地分叉提交的编号，请勿对已共享的提交执行变基。'):tr('将创建本地合并提交。'))+`${tr('发生冲突时会暂停，请在本机处理。')}</p>`:'')+
+     local+(!risk&&plan.ahead?'<p class="danger">'+(selected==='rebase'?tr('将重写本地分叉提交的编号，请勿对已共享的提交执行变基。'):tr('将创建本地合并提交。'))+`${tr('发生冲突时会暂停，请在本机处理。')}</p>`:'')+
      '<ul class="gitReview">'+plan.commits.map(c=>'<li>'+summary(c)+'</li>').join('')+'</ul>'+
      (plan.behind>plan.commits.length?'<small>'+tr('仅列出最近 {0} 条',plan.commits.length)+'</small>':'');
+   if(risk){
+     await ask(tr('更新预览'),details,null);
+     return tr('已获取远端提交，未修改工作区。');
+   }
    if(!await ask(tr('确认{0}更新',label),details,tr('确认{0}',label)))return tr('已获取远端提交，未修改工作区。');
    notice(tr('正在执行{0}…',label));
    const result=await afterChange('update',{mode:selected,token:plan.token});
    return tr('已{0}更新 {1}',label,state.branch)+' · '+short(result.head);
- });
+ }
  const picker=$('gitPicker');
  const workspaces=()=>[...new Set(Object.entries(group).filter(([k,v])=>k.endsWith('_workspace')&&typeof v==='string'&&v).map(([,v])=>v))];
  function pathField(id,placeholder,title){
